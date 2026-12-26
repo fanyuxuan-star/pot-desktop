@@ -3,6 +3,7 @@ mod app;
 mod desktop;
 mod plugins;
 mod recorder;
+mod snipping;
 mod ui;
 mod win;
 use eframe::egui;

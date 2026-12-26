@@ -1,4 +1,4 @@
-use crate::{plugins::Res, win};
+use crate::{plugins::Res, snipping, win};
 use eframe::egui::Context;
 use std::{
     mem::size_of,
@@ -31,9 +31,9 @@ use windows_sys::{
         },
     },
 };
-pub const TITLE: &str = "Pot Native 0.2.1";
+pub const TITLE: &str = "Pot Native 0.2.2";
 fn window() -> HWND {
-    unsafe { FindWindowW(null(), w!("Pot Native 0.2.1")) }
+    unsafe { FindWindowW(null(), w!("Pot Native 0.2.2")) }
 }
 fn cursor() -> POINT {
     let mut p = POINT::default();
@@ -466,7 +466,7 @@ fn selected(copy: bool) -> Res<String> {
 pub enum Key {
     Input,
     Text(Res<String>),
-    Image,
+    Image(Res<snipping::Image>),
     Warning(String),
     Applied(Shortcuts),
     Captured(String),
@@ -476,6 +476,7 @@ pub enum Key {
 const REBIND: u32 = WM_APP + 3;
 const ICON: u32 = WM_APP + 4;
 const CLICK: u32 = WM_APP + 5;
+const SNIP: u32 = WM_APP + 7;
 const END: u32 = WM_APP + 6;
 pub struct Control {
     thread: u32,
@@ -483,6 +484,12 @@ pub struct Control {
     recording: Arc<AtomicBool>,
 }
 impl Control {
+    pub fn snip(&self) -> Res<()> {
+        if unsafe { PostThreadMessageW(self.thread, SNIP, 0, 0) } == 0 {
+            return Err("截图线程无响应".into());
+        }
+        Ok(())
+    }
     pub fn recording(&self, on: bool) {
         self.recording.store(on, Ordering::SeqCst);
     }
@@ -556,6 +563,7 @@ pub fn start(ctx: Context, tx: Sender<Key>, mut cfg: Shortcuts) -> Control {
     let (cmd, rx) = mpsc::channel();
     let (id, ready) = mpsc::channel();
     thread::spawn(move || unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let mut msg = MSG::default();
         PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
         let _ = id.send(GetCurrentThreadId());
@@ -570,7 +578,31 @@ pub fn start(ctx: Context, tx: Sender<Key>, mut cfg: Shortcuts) -> Control {
         let data = tray();
         let has_tray = !data.hWnd.is_null() && Shell_NotifyIconW(NIM_ADD, &data) != 0;
         post(Key::Tray(has_tray));
+        let mut snip: Option<snipping::Session> = None;
+        let mut restore = false;
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if let Some(session) = &mut snip {
+                if session.owns(&msg) {
+                    if let Some(result) = session.handle(&msg) {
+                        drop(snip.take());
+                        match result {
+                            snipping::Outcome::Cancel => {
+                                if restore {
+                                    ShowWindow(window(), SW_SHOWNOACTIVATE);
+                                }
+                            }
+                            snipping::Outcome::Selected(image) => {
+                                show(cursor(), cfg.follow);
+                                post(Key::Image(image));
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if matches!(msg.message, WM_HOTKEY | SNIP | CLICK) {
+                    continue;
+                }
+            }
             let point = cursor();
             let action = match msg.message {
                 END => break,
@@ -608,6 +640,21 @@ pub fn start(ctx: Context, tx: Sender<Key>, mut cfg: Shortcuts) -> Control {
                         _ => continue,
                     }
                 }
+                SNIP => {
+                    let h = window();
+                    restore = !h.is_null() && IsWindowVisible(h) != 0 && IsIconic(h) == 0;
+                    if restore {
+                        ShowWindow(h, SW_HIDE);
+                    }
+                    match snipping::Session::start() {
+                        Ok(s) => snip = Some(s),
+                        Err(e) => {
+                            show(point, cfg.follow);
+                            post(Key::Image(Err(e)));
+                        }
+                    }
+                    continue;
+                }
                 WM_HOTKEY => {
                     let Some((combo, _)) = active.iter().find(|(_, id)| *id == msg.wParam as i32)
                     else {
@@ -625,7 +672,10 @@ pub fn start(ctx: Context, tx: Sender<Key>, mut cfg: Shortcuts) -> Control {
                         Some(0) => Key::Text(selected(cfg.copy)),
                         Some(1) => Key::Input,
                         Some(2) => Key::Text(clipboard()),
-                        Some(3) => Key::Image,
+                        Some(3) => {
+                            PostThreadMessageW(GetCurrentThreadId(), SNIP, 0, 0);
+                            continue;
+                        }
                         _ => continue,
                     }
                 }

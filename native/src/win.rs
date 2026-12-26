@@ -136,7 +136,11 @@ pub fn clipboard_image() -> Res<PathBuf> {
     let mut clipboard = arboard::Clipboard::new().map_err(err)?;
     let data = clipboard
         .get_image()
-        .map_err(|_| "剪贴板中没有图片，请先用 Win + Shift + S 截图。")?;
+        .map_err(|_| "剪贴板中没有文字或图片，可点击「截图识别」框选。")?;
+    save_image(data)
+}
+
+pub fn save_image(data: arboard::ImageData<'_>) -> Res<PathBuf> {
     let filename = format!(
         "pot-{}-{}.png",
         std::process::id(),
@@ -149,14 +153,15 @@ pub fn clipboard_image() -> Res<PathBuf> {
     let out = std::fs::File::create_new(&path).map_err(err)?;
     let encoder = image::codecs::png::PngEncoder::new(out);
     use image::ImageEncoder;
-    encoder
-        .write_image(
-            &data.bytes,
-            data.width as u32,
-            data.height as u32,
-            image::ExtendedColorType::Rgba8,
-        )
-        .map_err(err)?;
+    if let Err(e) = encoder.write_image(
+        &data.bytes,
+        data.width as u32,
+        data.height as u32,
+        image::ExtendedColorType::Rgba8,
+    ) {
+        let _ = std::fs::remove_file(&path);
+        return Err(err(e));
+    }
     Ok(path)
 }
 

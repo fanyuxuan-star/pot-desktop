@@ -242,19 +242,26 @@ impl App {
                     if btn(ui, "朗读").clicked() {
                         self.launch(2, self.input.clone())
                     }
-                    if btn(ui, "识别截图")
-                        .on_hover_text("先按 Win + Shift + S 截图，或拖入图片")
+                    if btn(ui, "截图识别")
+                        .on_hover_text("拖动框选，松开自动识别 · Esc 或右键取消")
                         .clicked()
                     {
-                        self.launch(1, String::new())
+                        if let Some(control) = &self.control {
+                            if let Err(e) = control.snip() {
+                                self.note(e, true);
+                            }
+                        }
                     }
-                    if btn(ui, "粘贴").clicked() {
+                    if btn(ui, "粘贴")
+                        .on_hover_text("粘贴文字，或识别剪贴板中的图片")
+                        .clicked()
+                    {
                         match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
                             Ok(s) => {
                                 self.invalidate();
                                 self.input = s
                             }
-                            Err(_) => self.note("剪贴板中没有文字", true),
+                            Err(_) => self.launch(1, String::new()),
                         }
                     }
                 });

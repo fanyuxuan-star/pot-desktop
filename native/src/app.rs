@@ -253,6 +253,14 @@ impl App {
         self.note("就绪", false);
     }
     pub fn launch(&mut self, kind: usize, input: String) {
+        self.launch_with_image(kind, input, None)
+    }
+    fn launch_with_image(
+        &mut self,
+        kind: usize,
+        input: String,
+        mut image: Option<crate::snipping::Image>,
+    ) {
         if kind != 1 && input.trim().is_empty() {
             self.note("请先输入文字", true);
             return;
@@ -297,6 +305,7 @@ impl App {
         self.working = Some(kind);
         self.note(["翻译中…", "正在识别图片…", "正在朗读…"][kind], false);
         for p in providers {
+            let image = image.take();
             let input = input.clone();
             let tx = self.tx.clone();
             let ctx = self.ctx.clone();
@@ -304,9 +313,12 @@ impl App {
             thread::spawn(move || {
                 let now = Instant::now();
                 let mut temp = None;
-                let mut invoke = || -> Res<String> {
+                let invoke = || -> Res<String> {
                     let arg = if kind == 1 && input.is_empty() {
-                        temp = Some(win::clipboard_image()?);
+                        temp = Some(match image {
+                            Some(data) => win::save_image(data)?,
+                            None => win::clipboard_image()?,
+                        });
                         temp.as_ref().unwrap().to_string_lossy().to_string()
                     } else {
                         input.clone()
@@ -415,7 +427,11 @@ impl App {
                     }
                 }
                 Key::Text(Err(e)) => self.note(e, true),
-                Key::Image => self.launch(1, String::new()),
+                Key::Image(Ok(image)) => {
+                    self.invalidate();
+                    self.launch_with_image(1, String::new(), Some(image));
+                }
+                Key::Image(Err(e)) => self.note(e, true),
                 _ => {}
             }
         }
@@ -491,6 +507,35 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "brief selection window on a synthetic image and local Windows OCR"]
+    fn fixture_drag_to_ocr() {
+        let image = crate::snipping::tests::fixture_drag();
+        let dir = std::env::temp_dir().join(format!("pot-snip-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let mut app = App::new(Context::default(), dir.clone());
+        let (tx, rx) = mpsc::channel();
+        app.keys = rx;
+        app.current = 3;
+        app.working = Some(0);
+        tx.send(Key::Image(Ok(image))).unwrap();
+        for _ in 0..500 {
+            app.receive();
+            if app.working.is_none() {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        println!("558x100 -> {}", app.input);
+        assert!(!app.failure, "{}", app.status);
+        assert_eq!(app.input.replace(' ', "").to_lowercase(), "hellowindows");
+        assert_eq!(app.current, 0);
+        assert!(app.output.is_empty() && app.working.is_none());
+        drop(app);
+        fs::remove_dir(dir.join("plugins")).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
     #[test]
     fn legacy_settings_compatible() {
         let state:State=serde_json::from_str(r#"{"selected":["my-api","Windows OCR","Windows 语音"],"lang":1,"auto":true,"remember":false,"history":[]}"#).unwrap();

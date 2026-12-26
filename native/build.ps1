@@ -10,7 +10,7 @@ Push-Location $PSScriptRoot
 try {
     cargo build --release --locked --bins
     if ($LASTEXITCODE) { throw 'build failed' }
-    $app = "$repo\.tools\release-023\PotNative"
+    $app = "$repo\.tools\release-024\PotNative"
     $cache = "$repo\.tools\paddle"
     $paddle = "$app\plugins\paddle"
     New-Item -ItemType Directory -Force -Path $cache,$paddle | Out-Null
@@ -38,7 +38,7 @@ try {
     Copy-Item target\release\pot-native.exe,README.md,..\LICENSE $app
     Copy-Item target\release\glossary.exe,plugins\glossary\words.json,plugins\glossary\plugin.json $sample
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $zip = "$dist\PotNative-0.2.3-windows-x64.zip"
+    $zip = "$dist\PotNative-0.2.4-windows-x64.zip"
     $stream = [IO.File]::Create($zip)
     try {
         $archive = [IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Create)

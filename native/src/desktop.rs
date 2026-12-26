@@ -31,10 +31,36 @@ use windows_sys::{
         },
     },
 };
-pub const TITLE: &str = "Pot Native 0.2.3";
+pub const TITLE: &str = "Pot Native 0.2.4";
 fn window() -> HWND {
-    unsafe { FindWindowW(null(), w!("Pot Native 0.2.3")) }
+    unsafe { FindWindowW(null(), w!("Pot Native 0.2.4")) }
 }
+// Keep native window controls, hit-testing and snapping. Older Windows versions
+// ignore unsupported attributes and retain their system caption colors.
+pub fn style_caption(dark: bool, background: [u8; 3], foreground: [u8; 3]) -> bool {
+    use windows_sys::Win32::Graphics::Dwm::*;
+    let color = |[r, g, b]: [u8; 3]| u32::from_le_bytes([r, g, b, 0]);
+    unsafe {
+        let hwnd = window();
+        if hwnd.is_null() {
+            return false;
+        }
+        for (attr, value) in [
+            (DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(dark)),
+            (DWMWA_CAPTION_COLOR, color(background)),
+            (DWMWA_TEXT_COLOR, color(foreground)),
+        ] {
+            DwmSetWindowAttribute(
+                hwnd,
+                attr as u32,
+                (&value as *const u32).cast(),
+                size_of::<u32>() as u32,
+            );
+        }
+        true
+    }
+}
+
 fn cursor() -> POINT {
     let mut p = POINT::default();
     unsafe {

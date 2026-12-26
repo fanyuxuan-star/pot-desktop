@@ -1,4 +1,4 @@
-# Pot Native 0.2.3 • Windows x64
+# Pot Native 0.2.4 • Windows x64
 
 单独的 Rust 应用：egui/eframe + OpenGL，原生窗口，无 Node、WebView 和 JavaScript。
 从 feat/local-improvements 分出，旧版 Pot 文件、配置与数据库独立保留，未迁移旧插件或历史。
@@ -12,6 +12,8 @@
 - Ctrl + Alt + Q 取选区（基于 Windows UI Automation，非所有应用都支持）。若取不到，手动 Ctrl + C 复制后按 Ctrl + Alt + V。Ctrl + Alt + I 唤起输入。划词默认自动翻译；输入等待手动确认，剪贴板快捷键沿用之前的设定。
 - 按「文字识别」快捷键（Alt+1 预设，初始默认 Ctrl + Alt + O）或点「截图识别」。Pot 隐藏并定格各屏幕，左键拖出选区，松手自动调用当前 OCR；Esc 或右键取消。仅选区传给 OCR，不改剪贴板。也可点「粘贴」读取剪贴板图片（文字优先），或拖入 PNG/JPEG/BMP。截图识别成功后默认自动翻译，拖入文件、粘贴图片只识别。任一边小于 3 像素视为误点；高度不超过 64 且宽度不超过 900 像素的小截图会放大 2–4 倍并补边，深底反色，不会读取框外像素。Windows OCR 使用系统语言包，英文优先选项没有 en-US 引擎时回退到系统识别。识别结果可能需要校对。
 - 设置 → 自动翻译：划词、截图识别、剪贴板快捷键独立开关。只发给当前主翻译引擎，不自动对比；内网文本请先切换到内网服务或关闭自动翻译。
+- 设置 → 英文原文自动朗读：「划词后」「截图识别后」可单独启用，独立于自动翻译。朗读与翻译并行，只读原文一次。手动输入、剪贴板快捷键和文件不触发。轻量判断适用于含英文字母的拉丁文字，不是完整语种识别，其他拉丁语种也可能被朗读。新安装默认关闭；内网内容建议使用 Windows 本地语音。
+- 使用原项目图标和系统标题栏，支持标题栏配色的 Windows 会同步浅色、深色或系统主题。
 - 原文和译文分别有「朗读」。再点同一按钮或按 Esc 停止，另一行直接切换，切换页面或新建翻译也会停止。语音使用独立子进程，不占用翻译任务。Windows SAPI 优先尝试匹配中英文声音，未匹配则使用当前默认声音。
 - 历史、选中服务、开关以明文存于 EXE 旁的 state.json。最近 100 条，可搜索、打开、复制、清空；关闭保存不删除已有记录。
 - 结果区支持选中复制。停止等待、切换翻译服务或更改输入会丢弃过期结果，不保证撤销已经送出的请求或停止已开始的播放。
@@ -69,7 +71,7 @@ API 密钥只填环境变量名，例如 POT_API_KEY，实际值由启动程序�
 
 ## 从源码构建
 
-在仓库根目录运行 PowerShell：`./native/build.ps1`。需要 Windows x64 Rust 工具链，此版用 Windows GNU + MinGW 构建。输出 .tools/release-023/PotNative/ 和 dist/PotNative-0.2.3-windows-x64.zip；如已运行，请退出后再打包。首次构建需要联网下载校验官方 ONNX 与字典，缓存位于 .tools/paddle。脚本会更新内置词典示例和 Paddle 插件；自定义插件请使用独立目录。
+在仓库根目录运行 PowerShell：`./native/build.ps1`。需要 Windows x64 Rust 工具链，此版用 Windows GNU + MinGW 构建。输出 .tools/release-024/PotNative/ 和 dist/PotNative-0.2.4-windows-x64.zip；如已运行，请退出后再打包。首次构建需要联网下载校验官方 ONNX 与字典，缓存位于 .tools/paddle。脚本会更新内置词典示例和 Paddle 插件；自定义插件请使用独立目录。
 
 在 native 目录中：
 - `cargo test --release --locked` 普通离线测试（依赖需已缓存）。
@@ -78,9 +80,9 @@ API 密钥只填环境变量名，例如 POT_API_KEY，实际值由启动程序�
 - 将 POT_TEST_IMAGE 设为 preview-0.png 绝对路径后，`cargo test --release --bin pot-native -- --include-ignored --nocapture` 还测试 Paddle 进程识别、临时快捷键冲突、Windows OCR、SAPI 合成临时 WAV、进程协议和联网翻译（固定字符串 Good morning）。
 
 ### 小米 MiMo TTS
-在「服务 → 语音朗读 TTS」选「小米 MiMo TTS」。填写 API Key，点「保存密钥」，保存位置是当前用户的 Windows 凭据管理器（PotNative/MiMo），不写入 state.json。也可不保存而设置环境变量 MIMO_API_KEY 后重新启动。网络使用系统代理设置，请求固定发送至 https://api.xiaomimimo.com/v1/chat/completions 。仅点击朗读时发送待朗读文字、风格和所选音色参数。
+在「服务 → 语音朗读 TTS」选「小米 MiMo TTS」。填写 API Key，点「保存密钥」，保存位置是当前用户的 Windows 凭据管理器（PotNative/MiMo），不写入 state.json。也可不保存而设置环境变量 MIMO_API_KEY 后重新启动。网络使用系统代理设置，请求固定发送至 https://api.xiaomimimo.com/v1/chat/completions 。选择此服务后，手动和自动朗读都会发送待朗读文字、风格和所选音色参数。
 - 预置音色：mimo-v2.5-tts，默认 mimo_default；接收 SSE 的 PCM16，合并后本地播放。
 - 音色设计：mimo-v2.5-tts-voicedesign，填写风格描述。
 - 音色复刻：mimo-v2.5-tts-voiceclone，填写授权样本的本地 WAV/MP3 绝对路径（不超过 10 MB）；每次朗读会上传该样本。后两者接收 WAV。
 - 内置实现参考 https://github.com/fanyuxuan-star/pot-plugins/tree/88f962e189ab4acc69d266baf1988e0b79ef8006 。不需要安装 JS 插件。
-- 测试：先构建发布包和 probe 示例；POT_TEST_GLOSSARY 设为发布包 plugins/glossary 的绝对路径，shortcut_translation_flow 使用 Windows OCR 和离线词典。sapi_cancel 会发出短暂测试音。
+- 测试：先构建发布包和 probe 示例；POT_TEST_GLOSSARY 设为发布包 plugins/glossary 的绝对路径，shortcut_translation_flow 使用 Windows OCR、离线词典和两次短暂英文朗读。sapi_cancel 会发出短暂测试音。

@@ -45,10 +45,12 @@ fn main() {
         .with_inner_size([636., 650.])
         .with_min_inner_size([530., 520.])
         .with_drag_and_drop(true);
-    if let Ok(icon) =
+    let logo =
         eframe::icon_data::from_png_bytes(include_bytes!("../../src-tauri/icons/128x128.png"))
-    {
-        viewport = viewport.with_icon(icon)
+            .ok()
+            .map(std::sync::Arc::new);
+    if let Some(icon) = &logo {
+        viewport = viewport.with_icon(icon.clone());
     }
     let options = eframe::NativeOptions {
         viewport,
@@ -59,7 +61,18 @@ fn main() {
         desktop::TITLE,
         options,
         Box::new(move |cc| {
-            let app = app::App::new(cc.egui_ctx.clone(), root.clone());
+            let mut app = app::App::new(cc.egui_ctx.clone(), root.clone());
+            // Share the already decoded original Pot icon with the navigation bar.
+            app.logo = logo.map(|icon| {
+                cc.egui_ctx.load_texture(
+                    "pot-logo",
+                    egui::ColorImage::from_rgba_unmultiplied(
+                        [icon.width as usize, icon.height as usize],
+                        &icon.rgba,
+                    ),
+                    egui::TextureOptions::LINEAR,
+                )
+            });
             if app.state.shortcuts.follow && app.preview.is_none() {
                 desktop::place_initial()
             }

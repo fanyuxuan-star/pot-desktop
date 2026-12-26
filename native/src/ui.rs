@@ -130,21 +130,9 @@ fn small(ui: &mut Ui, t: impl Into<String>) {
 impl App {
     fn header(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(34., 34.), Sense::hover());
-            let p = ui.painter();
-            p.rect_filled(r, 10, Color32::from_rgb(45, 94, 218));
-            p.text(
-                r.center() + vec2(-1., -1.),
-                Align2::CENTER_CENTER,
-                "P",
-                FontId::proportional(26.),
-                Color32::WHITE,
-            );
-            p.circle_filled(
-                r.right_bottom() - vec2(8., 8.),
-                2.6,
-                Color32::from_rgb(123, 255, 213),
-            );
+            if let Some(logo) = &self.logo {
+                ui.image((logo.id(), vec2(32., 32.)));
+            }
             ui.label(txt("Pot", 23., pal(ui).ink).strong());
             ui.add_space(14.);
             for (i, t) in ["翻译", "历史", "服务", "设置"].iter().enumerate() {
@@ -657,18 +645,37 @@ impl App {
                 self.state.auto_selection,
                 self.state.auto_ocr,
                 self.state.auto,
+                self.state.speak_selection,
+                self.state.speak_ocr,
             );
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut self.state.auto_selection, "划词后");
                 ui.checkbox(&mut self.state.auto_ocr, "截图识别后");
                 ui.checkbox(&mut self.state.auto, "剪贴板快捷键");
             });
-            small(ui, "自动发送给当前主翻译服务；手动输入仍需确认。");
+            small(ui, "仅使用主翻译服务，手动输入仍需确认。");
+            ui.add_space(2.);
+            ui.separator();
+            title(ui, "英文原文自动朗读");
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut self.state.speak_selection, "划词后");
+                ui.checkbox(&mut self.state.speak_ocr, "截图识别后");
+            });
+            if let Some(p) = self.provider(2) {
+                let mode = match p.driver.as_str() {
+                    "mimo" => "原文会发送至小米",
+                    "windows" => "本机播放",
+                    _ => "原文会交给此插件",
+                };
+                small(ui, format!("{}  ·  {mode}  ·  Esc 停止", p.name));
+            }
             if before
                 != (
                     self.state.auto_selection,
                     self.state.auto_ocr,
                     self.state.auto,
+                    self.state.speak_selection,
+                    self.state.speak_ocr,
                 )
             {
                 self.save();
@@ -838,7 +845,7 @@ impl App {
 
     fn mimo_settings(&mut self, ui: &mut Ui) {
         title(ui, "小米 MiMo · 在线朗读");
-        small(ui, "仅点朗读时将文字发送至 api.xiaomimimo.com。");
+        small(ui, "手动或自动朗读时，原文会发送至 api.xiaomimimo.com。");
         ui.horizontal(|ui| {
             ui.label("API Key");
             ui.add(
@@ -1108,7 +1115,17 @@ impl eframe::App for App {
                 self.note("请拖入 PNG、JPG 或 BMP 图片", true)
             }
         }
-        let tone = colors(ctx.style().visuals.dark_mode);
+        let dark = ctx.style().visuals.dark_mode;
+        let tone = colors(dark);
+        if self.caption_dark != Some(dark)
+            && crate::desktop::style_caption(
+                dark,
+                [tone.white.r(), tone.white.g(), tone.white.b()],
+                [tone.ink.r(), tone.ink.g(), tone.ink.b()],
+            )
+        {
+            self.caption_dark = Some(dark);
+        }
         TopBottomPanel::top("header")
             .exact_height(62.)
             .frame(

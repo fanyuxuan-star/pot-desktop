@@ -12,6 +12,7 @@ use std::{
     thread,
     time::Instant,
 };
+const READING: &str = "正在朗读…";
 pub const LANGS: [(&str, &str); 6] = [
     ("zh-CN", "简体中文"),
     ("en", "English"),
@@ -38,6 +39,8 @@ pub struct State {
     pub auto: bool, // legacy clipboard shortcut
     pub auto_selection: bool,
     pub auto_ocr: bool,
+    pub speak_selection: bool,
+    pub speak_ocr: bool,
     pub mimo: crate::mimo::Settings,
     pub history: Vec<Record>,
     pub remember: bool,
@@ -62,6 +65,8 @@ impl Default for State {
             auto: false,
             auto_selection: true,
             auto_ocr: true,
+            speak_selection: false,
+            speak_ocr: false,
             mimo: Default::default(),
             history: vec![],
             remember: true,
@@ -88,7 +93,21 @@ pub struct Translation {
     pub error: String,
     pub elapsed: Option<u128>,
 }
+// Local, allocation-free script check. Do not send mixed CJK text to English TTS.
+fn looks_english(text: &str) -> bool {
+    let mut latin = false;
+    for c in text.chars() {
+        if c.is_ascii_alphabetic() {
+            latin = true;
+        } else if c.is_alphabetic() && !matches!(c,'À'..='ɏ'|'Ḁ'..='ỿ') {
+            return false;
+        }
+    }
+    latin
+}
 pub struct App {
+    pub logo: Option<eframe::egui::TextureHandle>,
+    pub caption_dark: Option<bool>,
     pub results: Vec<Translation>,
     pub comparing: bool,
     pub shortcuts: Shortcuts,
@@ -142,6 +161,8 @@ impl App {
         crate::ui::theme(&ctx, state.theme, state.font);
         let probing = std::env::args().any(|s| s == "--monitor-test");
         let mut a = Self {
+            logo: None,
+            caption_dark: None,
             probing,
             probe_phase: 0,
             monitor_report: String::new(),
@@ -268,23 +289,38 @@ impl App {
         if same {
             return;
         }
+        self.start_reading(source, text, LANGS[self.state.lang].0);
+    }
+    fn start_reading(&mut self, source: usize, text: &str, language: &str) {
         let Some(p) = self.provider(2) else {
             self.note("请选择语音插件", true);
             return;
         };
-        match crate::speech::Speech::start(
-            source,
-            p,
-            text,
-            LANGS[self.state.lang].0,
-            &self.state.mimo,
-        ) {
+        match crate::speech::Speech::start(source, p, text, language, &self.state.mimo) {
             Ok(s) => {
                 self.speech = Some(s);
-                self.note("正在朗读…", false);
+                if self.working.is_none() {
+                    self.note(READING, false);
+                }
                 self.ctx.request_repaint();
             }
             Err(e) => self.note(e, true),
+        }
+    }
+    // Only called once, on a successful source event. Translation launch stops
+    // previous playback, so start this utterance afterwards, not in a result callback.
+    fn source_ready(&mut self, translate: bool, speak: bool) {
+        if self.input.trim().is_empty() {
+            return;
+        }
+        self.comparing = false;
+        if translate {
+            self.translate();
+        }
+        if speak && looks_english(&self.input) {
+            let source = self.input.trim().to_owned();
+            self.stop_speech();
+            self.start_reading(0, &source, "en");
         }
     }
     pub fn invalidate(&mut self) {
@@ -348,7 +384,7 @@ impl App {
                 .collect();
         }
         self.working = Some(kind);
-        self.note(["翻译中…", "正在识别图片…", "正在朗读…"][kind], false);
+        self.note(["翻译中…", "正在识别图片…", READING][kind], false);
         for p in providers {
             let captured = image.is_some();
             let image = image.take();
@@ -427,7 +463,8 @@ impl App {
             if let Some(result) = s.poll() {
                 self.speech = None;
                 match result {
-                    Ok(msg) => self.note(msg, false),
+                    Ok(msg) if self.status == READING && !self.failure => self.note(msg, false),
+                    Ok(_) => {}
                     Err(e) => self.note(e, true),
                 }
             } else {
@@ -476,19 +513,16 @@ impl App {
                 .send_viewport_cmd(ViewportCommand::Minimized(false));
             self.ctx.send_viewport_cmd(ViewportCommand::Focus);
             self.stop_speech();
-            let auto = if matches!(&key, Key::Selection(_)) {
-                self.state.auto_selection
-            } else {
-                self.state.auto
-            };
+            let selection = matches!(&key, Key::Selection(_));
             match key {
                 Key::Input => self.focus = true,
                 Key::Selection(Ok(t)) | Key::Text(Ok(t)) => {
                     self.invalidate();
                     self.input = t;
-                    self.comparing = false;
-                    if auto {
-                        self.translate()
+                    if selection {
+                        self.source_ready(self.state.auto_selection, self.state.speak_selection);
+                    } else {
+                        self.source_ready(self.state.auto, false);
                     }
                 }
                 Key::Selection(Err(e)) | Key::Text(Err(e)) => self.note(e, true),
@@ -551,9 +585,8 @@ impl App {
                                 self.output.clear();
                                 self.result_caption.clear();
                                 self.current = 0;
-                                if captured && self.state.auto_ocr && !self.input.trim().is_empty()
-                                {
-                                    self.translate();
+                                if captured {
+                                    self.source_ready(self.state.auto_ocr, self.state.speak_ocr);
                                 }
                             }
                         }
@@ -607,7 +640,26 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Windows OCR and packaged POT_TEST_GLOSSARY directory; no network"]
+    fn english_script_filter() {
+        for text in ["hello", " USB-C ", "It’s 3:30.", "résumé", "Rust 2024"] {
+            assert!(looks_english(text));
+        }
+        for text in [
+            "",
+            " ... ",
+            "42.0",
+            "你好",
+            "中文 OCR",
+            "変換",
+            "안녕하세요",
+            "привет",
+        ] {
+            assert!(!looks_english(text));
+        }
+    }
+
+    #[test]
+    #[ignore = "Windows OCR, two short Windows speech samples and packaged POT_TEST_GLOSSARY; no network"]
     fn shortcut_translation_flow() {
         let dir = std::env::temp_dir().join(format!("pot-flow-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
@@ -634,19 +686,47 @@ mod tests {
             }
             assert!(!a.failure && a.working.is_none(), "{}", a.status);
         };
+        app.state.speak_selection = true;
+        app.state.speak_ocr = false;
+        let finish_reading = |app: &mut App| {
+            assert!(app.reading(0));
+            for _ in 0..500 {
+                app.receive();
+                if app.speech.is_none() {
+                    break;
+                }
+                thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(app.speech.is_none() && !app.failure, "{}", app.status);
+            assert_eq!(app.results[0].text, "你好");
+            println!(
+                "English original {} -> SAPI complete; translation preserved",
+                app.input
+            );
+        };
         app.input = "typing".into();
         tx.send(Key::Input).unwrap();
         wait(&mut app);
-        assert!(app.results.is_empty());
+        assert!(app.results.is_empty() && app.speech.is_none());
+        tx.send(Key::Text(Ok("hello".into()))).unwrap();
+        wait(&mut app);
+        assert!(app.results.is_empty() && app.speech.is_none());
         tx.send(Key::Selection(Ok("hello".into()))).unwrap();
         wait(&mut app);
         assert_eq!(app.results[0].text, "你好");
+        finish_reading(&mut app);
         app.state.auto_selection = false;
+        tx.send(Key::Selection(Ok("你好".into()))).unwrap();
+        wait(&mut app);
+        assert!(app.speech.is_none());
+        app.state.speak_selection = false;
         tx.send(Key::Selection(Ok("world".into()))).unwrap();
         wait(&mut app);
         assert!(app.results.is_empty());
         assert_eq!(app.input, "world");
+        assert!(app.speech.is_none());
         for dark in [false, true] {
+            app.state.speak_ocr = dark;
             tx.send(Key::Image(Ok(crate::snipping::tests::tiny_word(dark))))
                 .unwrap();
             wait(&mut app);
@@ -656,11 +736,17 @@ mod tests {
             );
             assert_eq!(app.input.trim().to_lowercase().replace(' ', ""), "hello");
             assert_eq!(app.results[0].text, "你好");
+            if dark {
+                finish_reading(&mut app);
+            } else {
+                assert!(app.speech.is_none());
+            }
         }
         app.save();
         let state: State =
             serde_json::from_slice(&fs::read(dir.join("state.json")).unwrap()).unwrap();
         assert!(state.auto_ocr && !state.auto_selection && !state.auto);
+        assert!(state.speak_ocr && !state.speak_selection);
         drop(app);
         fs::remove_file(dir.join("state.json")).unwrap();
         fs::remove_dir(dir.join("plugins")).unwrap();
@@ -673,6 +759,7 @@ mod tests {
         assert!(
             state.shortcuts.follow && state.compare.is_empty() && !state.remember && state.auto
         );
+        assert!(!state.speak_ocr && !state.speak_selection);
         assert_eq!(state.size, 18);
         assert!(state.auto_selection && state.auto_ocr);
     }

@@ -1,6 +1,6 @@
 use crate::plugins::{err, Res};
-use eframe::egui::Context;
-use std::{path::PathBuf, sync::mpsc::Sender, thread};
+
+use std::path::PathBuf;
 use windows::{
     core::{w, HSTRING, PCWSTR},
     Graphics::Imaging::BitmapDecoder,
@@ -9,7 +9,7 @@ use windows::{
     Win32::{
         Media::Speech::*,
         System::{Com::*, WinRT::*},
-        UI::{Accessibility::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::Accessibility::*,
     },
 };
 
@@ -123,11 +123,9 @@ mod tests {
     fn windows_ocr() {
         let path = std::env::var("POT_TEST_IMAGE").unwrap();
         let text = ocr(&path, false).unwrap();
-        assert!(ocr(&path, true)
-            .unwrap()
-            .to_lowercase()
-            .contains("document"));
-        println!("OCR: {text}");
+        let en = ocr(&path, true).unwrap();
+        println!("OCR: {text}\nEnglish preference: {en}");
+        assert!(en.to_lowercase().replace(' ', "").contains("document"));
         assert!(text
             .to_ascii_lowercase()
             .replace(' ', "")
@@ -162,7 +160,7 @@ pub fn clipboard_image() -> Res<PathBuf> {
     Ok(path)
 }
 
-fn selection() -> Res<String> {
+pub fn selection() -> Res<String> {
     // Read only the focused control's selected range. Never synthesize Ctrl+C or replace the clipboard.
     com(|| unsafe {
         let api: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
@@ -174,64 +172,4 @@ fn selection() -> Res<String> {
     .ok()
     .filter(|t| !t.trim().is_empty())
     .ok_or_else(|| "当前应用未提供选区，请复制文字后按 Ctrl + Alt + V。".to_string())
-}
-pub enum Key {
-    Input,
-    Text(Res<String>),
-    Image,
-    Warning(String),
-}
-pub fn activate() {
-    unsafe {
-        if let Ok(hwnd) = FindWindowW(PCWSTR::null(), w!("Pot Native")) {
-            if IsIconic(hwnd).as_bool() {
-                let _ = ShowWindowAsync(hwnd, SW_RESTORE);
-            }
-            let _ = SetForegroundWindow(hwnd);
-        }
-    }
-}
-pub fn hotkeys(ctx: Context, tx: Sender<Key>) {
-    thread::spawn(move || unsafe {
-        let mut unavailable = String::new();
-        for k in b"QWVO" {
-            if RegisterHotKey(
-                None,
-                *k as i32,
-                MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-                *k as u32,
-            )
-            .is_err()
-            {
-                unavailable.push(*k as char);
-            }
-        }
-        if !unavailable.is_empty() {
-            let _ = tx.send(Key::Warning(format!(
-                "快捷键已被占用：Ctrl + Alt + {unavailable}"
-            )));
-            ctx.request_repaint();
-        }
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-            if msg.message != WM_HOTKEY {
-                continue;
-            }
-            let k = match msg.wParam.0 as u8 {
-                b'Q' => Key::Text(selection()),
-                b'V' => Key::Text(
-                    arboard::Clipboard::new()
-                        .and_then(|mut c| c.get_text())
-                        .map_err(|_| "剪贴板中没有文字".to_string()),
-                ),
-                b'O' => Key::Image,
-                _ => Key::Input,
-            };
-            if tx.send(k).is_err() {
-                break;
-            }
-            activate();
-            ctx.request_repaint();
-        }
-    });
 }

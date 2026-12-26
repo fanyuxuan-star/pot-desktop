@@ -1,19 +1,28 @@
-# Pot Native 0.1.0 • Windows x64
+# Pot Native 0.2.0 • Windows x64
 
 单独的 Rust 应用：egui/eframe + OpenGL，原生窗口，无 Node、WebView 和 JavaScript。
 从 feat/local-improvements 分出，旧版 Pot 文件、配置与数据库独立保留，未迁移旧插件或历史。
-此版以 Windows 日常翻译为主，未实现旧版全部功能（如托盘、同步和自动更新）。
+此版以 Windows 日常翻译为主，未实现旧版全部功能（如同步和自动更新）。
 
 ## 打开和使用
 
-将整个 PotNative 文件夹放到当前用户可写的位置，双击 pot-native.exe。使用 Esc 最小化待命，点窗口 × 退出。应用只运行一个实例。
+将整个 PotNative 文件夹放到当前用户可写的位置，双击 pot-native.exe。Esc 隐藏到托盘，默认点 × 退出。在设置中可改为关闭到托盘。应用只运行一个实例。
 
 - 输入英文，Ctrl + Enter 翻译。默认 Google 翻译是联网服务（非正式接口，可用性取决于网络及服务方）。如为内部文档，请先在「服务」选择自己的内网服务。不会自动切换外部服务。
-- Ctrl + Alt + Q 取选区（基于 Windows UI Automation，非所有应用都支持）。若取不到，手动 Ctrl + C 复制后按 Ctrl + Alt + V。Ctrl + Alt + W 唤起输入。默认只填入文字，「服务」中可开启自动提交。
+- Ctrl + Alt + Q 取选区（基于 Windows UI Automation，非所有应用都支持）。若取不到，手动 Ctrl + C 复制后按 Ctrl + Alt + V。Ctrl + Alt + I 唤起输入。默认只填入文字，「服务」中可开启自动提交。
 - Win + Shift + S 截图后按 Ctrl + Alt + O 或点「识别截图」。也可拖入 PNG/JPEG/BMP。识别后检查文字，再点翻译。Windows OCR 使用系统语言包，英文优先选项没有 en-US 引擎时回退到系统识别。识别结果可能需要校对。
 - 原文和译文分别有「朗读」。Windows SAPI 优先尝试匹配中英文声音，未匹配则使用当前默认声音。
 - 历史、选中服务、开关以明文存于 EXE 旁的 state.json。最近 100 条，可搜索、打开、复制、清空；关闭保存不删除已有记录。
 - 结果区支持选中复制。停止等待、切换翻译服务或更改输入会丢弃过期结果，不保证撤销已经送出的请求或停止已开始的播放。
+
+## 0.2 日常使用
+
+- 唤窗：按下划词、剪贴板、输入或截图识别的全局快捷键时，先记录光标所在屏幕，在那块屏幕的工作区内显示窗口。能放下时优先向右、向下偏移 12 个逻辑像素，否则翻转或贴边。只在唤起时定位；没有鼠标悬浮图标。
+- 设置 → 快捷键与唤窗：输入 Alt+Q、Ctrl+Shift+T 或 F8 等，点「应用快捷键」。支持 Ctrl / Alt / Shift / Win 搭配字母、数字、Space、Enter、F1–F24，功能键可单独使用。若注册失败，保持原映射。取选区默认优先 UI Automation，失败后可选模拟 Ctrl+C（覆盖剪贴板，需松开组合键）。回车翻译可选，开启后 Shift+Enter 换行。
+- 服务 → 对比翻译：选择最多两个额外引擎，返回翻译页勾选「对比」。每个引擎独立输出、计时、复制、朗读和保存记录。新划词、剪贴板文字、识别结果或切换主引擎会重置对比开关，防止内网文字默认发往其他服务。手动对比时会同时发送给列出的服务。
+- 设置 → 界面与阅读：浅色、深色或跟随系统；微软雅黑、宋体、黑体；字号 14–28；可切换紧凑布局。
+- 设置 → 后台运行：开机启动默认关闭。勾选后写入当前用户的 Windows 登录启动项，使用 --background 隐藏到托盘。移动程序前请先取消勾选。托盘左键打开，右键退出。
+- 服务 → 图片识别：选择「Paddle · 英文离线」使用官方 PP-OCRv5 移动检测 + 英文识别模型，仅 OCR 时启动独立 Rust 进程，退出即释放；采用系统 Windows ML，适用于水平英文截图。单次至多处理 160 个区域，中文、复杂版面或倾斜文字优先使用其他 OCR。模型版本、校验值和授权见 plugins/paddle/MODELS.txt。
 
 ## 添加内网或外网翻译
 
@@ -59,10 +68,10 @@ API 密钥只填环境变量名，例如 POT_API_KEY，实际值由启动程序�
 
 ## 从源码构建
 
-在仓库根目录运行 PowerShell：`./native/build.ps1`。需要 Windows x64 Rust 工具链，此版用 Windows GNU + MinGW 构建。输出 PotNative/ 和 dist/PotNative-0.1.0-windows-x64.zip；如已运行，请退出后再打包。脚本会更新内置词典示例；自定义插件请使用独立目录。
+在仓库根目录运行 PowerShell：`./native/build.ps1`。需要 Windows x64 Rust 工具链，此版用 Windows GNU + MinGW 构建。输出 PotNative-v2/ 和 dist/PotNative-0.2.0-windows-x64.zip；如已运行，请退出后再打包。首次构建需要联网下载校验官方 ONNX 与字典，缓存位于 .tools/paddle。脚本会更新内置词典示例和 Paddle 插件；自定义插件请使用独立目录。
 
 在 native 目录中：
 - `cargo test --release --locked` 普通离线测试（依赖需已缓存）。
 - `cargo build --release --example probe` 后可运行进程协议测试。
-- 在独立测试包中运行 `pot-native.exe --smoke`，加载自带词典后输出 preview-0.png、preview-2.png 并退出。设置 POT_BENCH=1 另记 main 到首轮 egui 布局结束的毫秒数，不含操作系统加载、最终呈现或翻译时间。
-- 将 POT_TEST_IMAGE 设为 preview-0.png 绝对路径后，`cargo test --release --bin pot-native -- --include-ignored --nocapture` 还测试 Windows OCR、SAPI 合成临时 WAV、进程协议和联网翻译（固定字符串 Good morning）。
+- 在独立测试包中运行 `pot-native.exe --smoke`，加载自带词典后输出 preview-0.png、preview-2.png、preview-3.png 并退出。加 --compare-test 会额外将固定测试句发送给 Google 翻译。--monitor-test 在本机各显示器验证窗口位置，结果写入 monitors.txt。设置 POT_BENCH=1 另记 main 到首轮 egui 布局结束的毫秒数，不含操作系统加载、最终呈现或翻译时间。
+- 将 POT_TEST_IMAGE 设为 preview-0.png 绝对路径后，`cargo test --release --bin pot-native -- --include-ignored --nocapture` 还测试 Paddle 进程识别、临时快捷键冲突、Windows OCR、SAPI 合成临时 WAV、进程协议和联网翻译（固定字符串 Good morning）。

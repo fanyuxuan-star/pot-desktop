@@ -1,0 +1,6 @@
+{
+    "name": "Paddle · 英文离线",
+    "driver": "process",
+    "kind": "ocr",
+    "entry": "paddle.exe"
+}

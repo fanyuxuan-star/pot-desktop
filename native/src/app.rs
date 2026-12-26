@@ -1,6 +1,7 @@
 use crate::{
+    desktop::{self, Key, Shortcuts},
     plugins::{self, err, Plugin, Res},
-    win::{self, Key},
+    win,
 };
 use eframe::egui::{Context, ViewportCommand};
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,14 @@ pub struct State {
     pub auto: bool,
     pub history: Vec<Record>,
     pub remember: bool,
+    pub shortcuts: Shortcuts,
+    pub theme: usize,
+    pub font: usize,
+    pub size: u32,
+    pub tray_close: bool,
+    pub compare: Vec<String>,
+    pub compact: bool,
+    pub enter: bool,
 }
 impl Default for State {
     fn default() -> Self {
@@ -50,15 +59,40 @@ impl Default for State {
             auto: false,
             history: vec![],
             remember: true,
+            shortcuts: Shortcuts::default(),
+            theme: 0,
+            font: 0,
+            size: 18,
+            tray_close: false,
+            compare: vec![],
+            compact: false,
+            enter: false,
         }
     }
 }
 pub const KINDS: [&str; 3] = ["translate", "ocr", "tts"];
 enum Event {
-    Part(u64, String),
+    Part(u64, String, String),
     Done(u64, usize, String, String, Res<String>, u128),
 }
+#[derive(Default)]
+pub struct Translation {
+    pub name: String,
+    pub text: String,
+    pub error: String,
+    pub elapsed: Option<u128>,
+}
 pub struct App {
+    pub results: Vec<Translation>,
+    pub comparing: bool,
+    pub shortcuts: Shortcuts,
+    pub control: Option<desktop::Control>,
+    pub tray: bool,
+    pub quitting: bool,
+    pub autostart: bool,
+    pub probing: bool,
+    pub probe_phase: usize,
+    pub monitor_report: String,
     pub ctx: Context,
     pub root: PathBuf,
     pub state: State,
@@ -92,7 +126,22 @@ impl App {
             .and_then(|data| serde_json::from_slice(&data).ok())
             .unwrap_or_default();
         state.lang = state.lang.min(LANGS.len() - 1);
+        state.font = state.font.min(2);
+        state.theme = state.theme.min(2);
+        state.size = state.size.clamp(14, 28);
+        crate::ui::theme(&ctx, state.theme, state.font);
+        let probing = std::env::args().any(|s| s == "--monitor-test");
         let mut a = Self {
+            probing,
+            probe_phase: 0,
+            monitor_report: String::new(),
+            results: vec![],
+            comparing: false,
+            shortcuts: state.shortcuts.clone(),
+            control: None,
+            tray: false,
+            quitting: false,
+            autostart: desktop::autostart(),
             ctx: ctx.clone(),
             root,
             state,
@@ -123,10 +172,14 @@ impl App {
             a.state.remember = false;
             a.state.selected[0] = "离线词典 · 示例".into();
             a.input = "Please review the attached document.".into();
+            if std::env::args().any(|x| x == "--compare-test") {
+                a.state.compare = vec!["Google 翻译".into()];
+                a.comparing = true;
+            }
             a.preview = Some(0);
             a.translate();
         } else {
-            win::hotkeys(ctx, key_tx);
+            a.control = Some(desktop::start(ctx, key_tx, a.state.shortcuts.clone()));
         }
         a
     }
@@ -173,6 +226,7 @@ impl App {
         .map_err(err)?;
         fs::rename(path.join("plugin.tmp"), path.join("plugin.json")).map_err(err)?;
         self.state.selected[0] = p.name;
+        self.comparing = false;
         self.reload();
         self.save();
         Ok(())
@@ -190,6 +244,7 @@ impl App {
         self.generation += 1;
         self.working = None;
         self.output.clear();
+        self.results.clear();
         self.result_caption.clear();
         self.note("就绪", false);
     }
@@ -208,53 +263,102 @@ impl App {
         }
         self.generation += 1;
         let id = self.generation;
+        let mut providers = vec![p];
         if kind == 0 {
             self.output.clear();
-            self.result_caption.clear()
+            self.result_caption.clear();
+            self.results.clear();
+            if self.comparing {
+                for other in self
+                    .list
+                    .iter()
+                    .filter(|p| {
+                        p.kind == "translate"
+                            && p.name != self.state.selected[0]
+                            && self.state.compare.contains(&p.name)
+                    })
+                    .take(2)
+                {
+                    providers.push(other.clone())
+                }
+            }
+            self.results = providers
+                .iter()
+                .map(|p| Translation {
+                    name: p.name.clone(),
+                    ..Default::default()
+                })
+                .collect();
         }
         self.working = Some(kind);
         self.note(["翻译中…", "正在识别图片…", "正在朗读…"][kind], false);
-        let tx = self.tx.clone();
-        let ctx = self.ctx.clone();
-        let target = LANGS[self.state.lang].0.to_string();
-        thread::spawn(move || {
-            let now = Instant::now();
-            let mut temp = None;
-            let mut invoke = || -> Res<String> {
-                let arg = if kind == 1 && input.is_empty() {
-                    temp = Some(win::clipboard_image()?);
-                    temp.as_ref().unwrap().to_string_lossy().to_string()
-                } else {
-                    input.clone()
+        for p in providers {
+            let input = input.clone();
+            let tx = self.tx.clone();
+            let ctx = self.ctx.clone();
+            let target = LANGS[self.state.lang].0.to_string();
+            thread::spawn(move || {
+                let now = Instant::now();
+                let mut temp = None;
+                let mut invoke = || -> Res<String> {
+                    let arg = if kind == 1 && input.is_empty() {
+                        temp = Some(win::clipboard_image()?);
+                        temp.as_ref().unwrap().to_string_lossy().to_string()
+                    } else {
+                        input.clone()
+                    };
+                    plugins::run(&p, &arg, &target, |s| {
+                        let _ = tx.send(Event::Part(id, p.name.clone(), s.into()));
+                        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                    })
                 };
-                plugins::run(&p, &arg, &target, |s| {
-                    let _ = tx.send(Event::Part(id, s.into()));
-                    ctx.request_repaint_after(std::time::Duration::from_millis(16));
-                })
-            };
-            let result = invoke();
-            if let Some(path) = temp {
-                let _ = fs::remove_file(path);
-            }
-            let _ = tx.send(Event::Done(
-                id,
-                kind,
-                input,
-                p.name,
-                result,
-                now.elapsed().as_millis(),
-            ));
-            ctx.request_repaint();
-        });
+                let result = invoke();
+                if let Some(path) = temp {
+                    let _ = fs::remove_file(path);
+                }
+                let _ = tx.send(Event::Done(
+                    id,
+                    kind,
+                    input,
+                    p.name,
+                    result,
+                    now.elapsed().as_millis(),
+                ));
+                ctx.request_repaint();
+            });
+        }
     }
     pub fn translate(&mut self) {
         self.launch(0, self.input.trim().to_string())
     }
     pub fn receive(&mut self) {
         while let Ok(key) = self.keys.try_recv() {
-            if let Key::Warning(e) = key {
-                self.key_warning = e;
-                continue;
+            match key {
+                Key::Warning(e) => {
+                    self.key_warning = e.clone();
+                    self.note(e, true);
+                    continue;
+                }
+                Key::Tray(on) => {
+                    self.tray = on;
+                    if on && std::env::args().any(|s| s == "--background") {
+                        desktop::hide()
+                    }
+                    continue;
+                }
+                Key::Applied(cfg) => {
+                    self.state.shortcuts = cfg;
+                    self.key_warning.clear();
+                    self.note("快捷键与唤窗设置已生效", false);
+                    self.save();
+                    continue;
+                }
+                Key::Quit => {
+                    self.quitting = true;
+                    self.ctx.send_viewport_cmd(ViewportCommand::Close);
+                    continue;
+                }
+                _ => {}
             }
             self.current = 0;
             self.ctx
@@ -265,6 +369,7 @@ impl App {
                 Key::Text(Ok(t)) => {
                     self.invalidate();
                     self.input = t;
+                    self.comparing = false;
                     if self.state.auto {
                         self.translate()
                     }
@@ -276,14 +381,29 @@ impl App {
         }
         while let Ok(event) = self.events.try_recv() {
             match event {
-                Event::Part(id, s) if id == self.generation => self.output.push_str(&s),
+                Event::Part(id, name, s) if id == self.generation => {
+                    if let Some(row) = self.results.iter_mut().find(|row| row.name == name) {
+                        row.text.push_str(&s);
+                    }
+                }
                 Event::Done(id, kind, input, name, r, ms) if id == self.generation => {
-                    self.working = None;
+                    if kind == 0 {
+                        if let Some(row) = self.results.iter_mut().find(|row| row.name == name) {
+                            row.elapsed = Some(ms);
+                            match &r {
+                                Ok(s) => row.text = s.clone(),
+                                Err(e) => row.error = e.clone(),
+                            }
+                        }
+                    }
+                    let pending = kind == 0 && self.results.iter().any(|row| row.elapsed.is_none());
+                    if !pending {
+                        self.working = None;
+                    }
                     match r {
                         Ok(text) => {
                             self.note(format!("{name}  ·  {ms} ms"), false);
                             if kind == 0 {
-                                self.output = text;
                                 let target = LANGS[self.state.lang].1.to_string();
                                 self.result_caption = format!("{name}  ·  {target}");
                                 if self.state.remember {
@@ -291,7 +411,7 @@ impl App {
                                         0,
                                         Record {
                                             source: input,
-                                            result: self.output.clone(),
+                                            result: text,
                                             engine: name,
                                             target,
                                             time: std::time::UNIX_EPOCH
@@ -305,6 +425,8 @@ impl App {
                                 }
                             } else if kind == 1 {
                                 self.input = text;
+                                self.results.clear();
+                                self.comparing = false;
                                 self.output.clear();
                                 self.result_caption.clear();
                                 self.current = 0;
@@ -312,9 +434,30 @@ impl App {
                         }
                         Err(msg) => self.note(msg, true),
                     }
+                    if kind == 0 && self.results.len() > 1 {
+                        let n = self.results.iter().filter(|r| r.elapsed.is_some()).count();
+                        let err = self.results.iter().filter(|r| !r.error.is_empty()).count();
+                        self.note(
+                            format!("对比完成 {n}/{}  ·  {err} 项失败", self.results.len()),
+                            err != 0,
+                        );
+                    }
                 }
                 _ => {}
             }
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn legacy_settings_compatible() {
+        let state:State=serde_json::from_str(r#"{"selected":["my-api","Windows OCR","Windows 语音"],"lang":1,"auto":true,"remember":false,"history":[]}"#).unwrap();
+        assert_eq!(state.selected[0], "my-api");
+        assert!(
+            state.shortcuts.follow && state.compare.is_empty() && !state.remember && state.auto
+        );
+        assert_eq!(state.size, 18);
     }
 }

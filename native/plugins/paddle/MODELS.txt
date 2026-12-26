@@ -1,0 +1,14 @@
+PP-OCRv5 mobile models by PaddlePaddle / PaddleOCR Authors. Apache-2.0, see LICENSE-APACHE.
+Unmodified files from the following official repositories, renamed for local use:
+
+det.onnx = inference.onnx
+https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/tree/e6f4fa85f00e168c862bc462aebca69eef9b3d3d
+SHA256 a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d
+
+rec.onnx = inference.onnx, rec.yml = inference.yml
+https://huggingface.co/PaddlePaddle/en_PP-OCRv5_mobile_rec_onnx/tree/3fafbc3b5dcf93dd72add9f48368be8a3a2cd33b
+SHA256 b5f833dfc5d0eb71da397b4efa06ebeee9b431b690a47d6af40d77d8eabc557f
+SHA256 27e91d0582f40168aa218303c76e184bc78fa7a5d105aad0cfbad8458b441067
+
+This plugin uses Windows ML for local inference, horizontal English desktop text only.
+No Paddle/Python environment, internet access or separately downloaded DLL required.

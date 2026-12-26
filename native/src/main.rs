@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod app;
+mod desktop;
 mod plugins;
 mod ui;
 mod win;
@@ -25,9 +26,9 @@ fn main() {
         },
     };
     let _mutex = unsafe {
-        let mutex = CreateMutexW(None, false, w!("Local\\Pot.Native.Rust.01"));
+        let mutex = CreateMutexW(None, false, w!("Local\\Pot.Native.Rust.02"));
         if mutex.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS {
-            win::activate();
+            desktop::activate();
             return;
         }
         mutex
@@ -47,11 +48,13 @@ fn main() {
         ..Default::default()
     };
     let result = eframe::run_native(
-        "Pot Native",
+        desktop::TITLE,
         options,
         Box::new(move |cc| {
-            ui::theme(&cc.egui_ctx);
             let app = app::App::new(cc.egui_ctx.clone(), root.clone());
+            if app.state.shortcuts.follow && app.preview.is_none() {
+                desktop::place_initial()
+            }
             if std::env::var_os("POT_BENCH").is_some() {
                 let once = std::sync::Once::new();
                 cc.egui_ctx.on_end_pass(

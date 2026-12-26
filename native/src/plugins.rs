@@ -320,6 +320,18 @@ fn process(p: &Plugin, input: &str, target: &str) -> Res<String> {
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "requires packaged Paddle plugin next to POT_TEST_IMAGE"]
+    fn paddle_offline() {
+        let image = PathBuf::from(std::env::var("POT_TEST_IMAGE").unwrap());
+        let (list, _) = discover(&image.parent().unwrap().join("plugins"));
+        let p = list.iter().find(|x| x.name == "Paddle · 英文离线").unwrap();
+        let text = run(p, image.to_str().unwrap(), "en", |_| {}).unwrap();
+        assert!(
+            text.contains("Please review the attached document."),
+            "{text}"
+        );
+    }
+    #[test]
     #[ignore = "online test with fixed synthetic text"]
     fn live_translation() {
         let p = Plugin {

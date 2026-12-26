@@ -24,4 +24,5 @@ dist-ssr
 /.tools/
 /native/target/
 /PotNative/
+/PotNative-v2/
 /native/data/

@@ -1,31 +1,65 @@
 use crate::{app::*, plugins::Plugin};
 use eframe::egui::{self as eg, *};
 use std::process::Command;
-const BG: Color32 = Color32::from_rgb(244, 247, 251);
-const INK: Color32 = Color32::from_rgb(27, 40, 65);
-const MUTED: Color32 = Color32::from_rgb(92, 108, 134);
-const ACCENT: Color32 = Color32::from_rgb(47, 89, 220);
-const LIGHT: Color32 = Color32::from_rgb(231, 238, 255);
-const EDGE: Color32 = Color32::from_rgb(222, 230, 241);
-const GREEN: Color32 = Color32::from_rgb(11, 129, 103);
-const RED: Color32 = Color32::from_rgb(186, 59, 49);
-const WHITE: Color32 = Color32::WHITE;
-
-pub fn theme(ctx: &Context) {
+struct Palette {
+    bg: Color32,
+    ink: Color32,
+    muted: Color32,
+    accent: Color32,
+    light: Color32,
+    edge: Color32,
+    green: Color32,
+    red: Color32,
+    white: Color32,
+}
+fn colors(dark: bool) -> Palette {
+    let c = Color32::from_rgb;
+    if dark {
+        Palette {
+            bg: c(19, 24, 33),
+            ink: c(230, 236, 246),
+            muted: c(156, 173, 195),
+            accent: c(120, 175, 255),
+            light: c(35, 58, 88),
+            edge: c(49, 61, 79),
+            green: c(72, 208, 157),
+            red: c(255, 142, 131),
+            white: c(28, 35, 47),
+        }
+    } else {
+        Palette {
+            bg: c(243, 246, 251),
+            ink: c(26, 40, 65),
+            muted: c(87, 105, 132),
+            accent: c(42, 92, 210),
+            light: c(230, 238, 255),
+            edge: c(220, 229, 241),
+            green: c(10, 139, 103),
+            red: c(188, 64, 52),
+            white: Color32::WHITE,
+        }
+    }
+}
+fn pal(ui: &Ui) -> Palette {
+    colors(ui.visuals().dark_mode)
+}
+pub fn theme(ctx: &Context, mode: usize, font: usize) {
     let mut fonts = FontDefinitions::default();
-    if let Ok(data) = std::fs::read(r"C:\Windows\Fonts\msyh.ttc") {
+    if let Some(data) = crate::desktop::font(font).or_else(|| crate::desktop::font(0)) {
         fonts
             .font_data
-            .insert("yahei".into(), FontData::from_owned(data).into());
-        fonts
-            .families
-            .get_mut(&FontFamily::Proportional)
-            .unwrap()
-            .push("yahei".into());
+            .insert("system".into(), FontData::from_static(data).into());
+        let family = fonts.families.get_mut(&FontFamily::Proportional).unwrap();
+        family.insert(0, "system".into());
     }
     ctx.set_fonts(fonts);
-    ctx.set_theme(Theme::Light);
-    ctx.style_mut(|s| {
+    ctx.set_theme(match mode {
+        1 => ThemePreference::Dark,
+        2 => ThemePreference::System,
+        _ => ThemePreference::Light,
+    });
+    ctx.all_styles_mut(|s| {
+        let tone = colors(s.visuals.dark_mode);
         s.spacing.item_spacing = vec2(8., 7.);
         s.spacing.button_padding = vec2(10., 5.);
         s.spacing.interact_size.y = 30.;
@@ -33,15 +67,19 @@ pub fn theme(ctx: &Context) {
             .insert(TextStyle::Body, FontId::proportional(15.));
         s.text_styles
             .insert(TextStyle::Button, FontId::proportional(14.));
-        s.visuals.override_text_color = Some(INK);
-        s.visuals.selection.bg_fill = Color32::from_rgb(191, 212, 255);
-        s.visuals.selection.stroke = Stroke::new(1_f32, ACCENT);
-        s.visuals.widgets.inactive.weak_bg_fill = BG;
-        s.visuals.widgets.inactive.bg_stroke = Stroke::new(1_f32, EDGE);
-        s.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1_f32, EDGE);
-        s.visuals.widgets.hovered.weak_bg_fill = LIGHT;
-        s.visuals.widgets.hovered.bg_stroke = Stroke::new(1_f32, ACCENT);
-        s.visuals.extreme_bg_color = BG;
+        s.visuals.override_text_color = Some(tone.ink);
+        s.visuals.selection.bg_fill = if s.visuals.dark_mode {
+            Color32::from_rgb(39, 65, 100)
+        } else {
+            Color32::from_rgb(191, 212, 255)
+        };
+        s.visuals.selection.stroke = Stroke::new(1_f32, tone.accent);
+        s.visuals.widgets.inactive.weak_bg_fill = tone.bg;
+        s.visuals.widgets.inactive.bg_stroke = Stroke::new(1_f32, tone.edge);
+        s.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1_f32, tone.edge);
+        s.visuals.widgets.hovered.weak_bg_fill = tone.light;
+        s.visuals.widgets.hovered.bg_stroke = Stroke::new(1_f32, tone.accent);
+        s.visuals.extreme_bg_color = tone.bg;
         for w in [
             &mut s.visuals.widgets.hovered,
             &mut s.visuals.widgets.active,
@@ -54,16 +92,16 @@ pub fn theme(ctx: &Context) {
 fn txt(t: impl Into<String>, size: f32, c: Color32) -> RichText {
     RichText::new(t).size(size).color(c)
 }
-fn card() -> Frame {
+fn card(ui: &Ui) -> Frame {
     Frame::new()
-        .fill(WHITE)
-        .stroke(Stroke::new(1_f32, EDGE))
+        .fill(pal(ui).white)
+        .stroke(Stroke::new(1_f32, pal(ui).edge))
         .corner_radius(14)
         .inner_margin(16)
 }
 fn btn(ui: &mut Ui, t: &str) -> Response {
     ui.add(
-        Button::new(txt(t, 14., MUTED))
+        Button::new(txt(t, 14., pal(ui).muted))
             .stroke(Stroke::NONE)
             .corner_radius(7),
     )
@@ -71,8 +109,8 @@ fn btn(ui: &mut Ui, t: &str) -> Response {
 }
 fn primary(ui: &mut Ui, t: &str) -> bool {
     ui.add(
-        Button::new(txt(t, 15., WHITE).strong())
-            .fill(ACCENT)
+        Button::new(txt(t, 15., Color32::WHITE).strong())
+            .fill(Color32::from_rgb(45, 94, 218))
             .min_size(vec2(115., 36.))
             .corner_radius(9),
     )
@@ -83,10 +121,10 @@ fn right(ui: &mut Ui, f: impl FnOnce(&mut Ui)) {
     ui.with_layout(Layout::right_to_left(Align::Center), f);
 }
 fn title(ui: &mut Ui, t: &str) {
-    ui.label(txt(t, 16., INK).strong());
+    ui.label(txt(t, 16., pal(ui).ink).strong());
 }
 fn small(ui: &mut Ui, t: impl Into<String>) {
-    ui.label(txt(t, 13., MUTED));
+    ui.label(txt(t, 13., pal(ui).muted));
 }
 
 impl App {
@@ -94,27 +132,36 @@ impl App {
         ui.horizontal_centered(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(34., 34.), Sense::hover());
             let p = ui.painter();
-            p.rect_filled(r, 10, ACCENT);
+            p.rect_filled(r, 10, Color32::from_rgb(45, 94, 218));
             p.text(
                 r.center() + vec2(-1., -1.),
                 Align2::CENTER_CENTER,
                 "P",
                 FontId::proportional(26.),
-                WHITE,
+                Color32::WHITE,
             );
             p.circle_filled(
                 r.right_bottom() - vec2(8., 8.),
                 2.6,
                 Color32::from_rgb(123, 255, 213),
             );
-            ui.label(txt("Pot", 23., INK).strong());
+            ui.label(txt("Pot", 23., pal(ui).ink).strong());
             ui.add_space(14.);
-            for (i, t) in ["翻译", "历史", "服务"].iter().enumerate() {
+            for (i, t) in ["翻译", "历史", "服务", "设置"].iter().enumerate() {
                 let active = self.current == i;
-                let b = Button::new(txt(*t, 15., if active { ACCENT } else { MUTED }))
-                    .fill(if active { LIGHT } else { WHITE })
-                    .min_size(vec2(66., 34.))
-                    .corner_radius(9);
+                let b = Button::new(txt(
+                    *t,
+                    15.,
+                    if active {
+                        pal(ui).accent
+                    } else {
+                        pal(ui).muted
+                    },
+                ))
+                .fill(if active { pal(ui).light } else { pal(ui).white })
+                .stroke(Stroke::NONE)
+                .min_size(vec2(62., 34.))
+                .corner_radius(9);
                 if ui
                     .add(b)
                     .on_hover_cursor(CursorIcon::PointingHand)
@@ -150,6 +197,7 @@ impl App {
             });
         if self.state.selected[k] != old {
             if k == 0 {
+                self.comparing = false;
                 self.invalidate()
             }
             self.save();
@@ -157,8 +205,8 @@ impl App {
     }
     fn translate_page(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.label(txt("自动识别", 15., INK));
-            ui.label(txt("→", 21., MUTED));
+            ui.label(txt("自动识别", 15., pal(ui).ink));
+            ui.label(txt("→", 21., pal(ui).muted));
             let before = self.state.lang;
             ComboBox::from_id_salt("lang")
                 .selected_text(LANGS[before].1)
@@ -175,8 +223,12 @@ impl App {
             right(ui, |ui| self.choose(ui, 0));
         });
         ui.add_space(5.);
-        let h = ((ui.available_height() - 248.) * 0.45).max(98.);
-        card().show(ui, |ui| {
+        let h = if self.comparing || self.state.compact {
+            76.
+        } else {
+            ((ui.available_height() - 248.) * 0.45).max(98.)
+        };
+        card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 title(ui, "原文");
@@ -216,7 +268,7 @@ impl App {
                         .frame(false)
                         .desired_width(f32::INFINITY)
                         .hint_text("输入或粘贴文字，也可以拖入一张图片…")
-                        .font(FontId::proportional(19.));
+                        .font(FontId::proportional(self.state.size as f32));
                     let response = ui.add_sized([ui.available_width(), h], edit);
                     if self.focus {
                         response.request_focus();
@@ -229,7 +281,37 @@ impl App {
         });
         ui.horizontal(|ui| {
             let route = self.provider(0).map(|p| p.route()).unwrap_or("未找到服务");
-            ui.label(txt(route, 13., MUTED));
+            let other: Vec<_> = self
+                .list
+                .iter()
+                .filter(|p| {
+                    p.kind == "translate"
+                        && p.name != self.state.selected[0]
+                        && self.state.compare.contains(&p.name)
+                })
+                .take(2)
+                .map(|p| p.name.clone())
+                .collect();
+            if other.is_empty() {
+                ui.label(txt(route, 13., pal(ui).muted));
+                if btn(ui, "+ 对比")
+                    .on_hover_text("在服务页选择其他引擎")
+                    .clicked()
+                {
+                    self.current = 2
+                }
+            } else {
+                if ui
+                    .checkbox(
+                        &mut self.comparing,
+                        format!("对比 · {} 个引擎", other.len() + 1),
+                    )
+                    .on_hover_text(other.join(" / "))
+                    .changed()
+                {
+                    self.invalidate()
+                }
+            }
             right(ui, |ui| {
                 if self.working.is_some() {
                     if btn(ui, "停止等待").clicked() {
@@ -241,52 +323,114 @@ impl App {
                     if primary(ui, "翻 译") {
                         self.translate()
                     }
-                    small(ui, "Ctrl + Enter");
+                    small(
+                        ui,
+                        if self.state.enter {
+                            "Enter"
+                        } else {
+                            "Ctrl + Enter"
+                        },
+                    );
                 }
             });
         });
-        let out_h = (ui.available_height() - 71.).max(100.);
-        card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                title(ui, "译文");
-                if !self.result_caption.is_empty() {
-                    small(ui, &self.result_caption)
-                }
-                right(ui, |ui| {
-                    if btn(ui, "复制译文").clicked() && !self.output.is_empty() {
-                        self.ctx.copy_text(self.output.clone());
-                        self.note("已复制译文", false)
-                    }
-                    if btn(ui, "朗读").clicked() {
-                        self.launch(2, self.output.clone())
-                    }
-                });
-            });
-            ScrollArea::vertical()
-                .id_salt("out")
-                .max_height(out_h)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    if self.output.is_empty() {
-                        ui.label(txt(
-                            if self.working == Some(0) {
-                                "正在等待翻译服务…"
+        if self.comparing {
+            let names = self
+                .list
+                .iter()
+                .filter(|p| {
+                    p.kind == "translate"
+                        && p.name != self.state.selected[0]
+                        && self.state.compare.contains(&p.name)
+                })
+                .take(2)
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join("、");
+            small(ui, format!("原文也会发送到：{names}"));
+        }
+
+        let out_h = (ui.available_height() - 71.).max(95.);
+        let multiple = self.results.len() > 1;
+        let mut speak = None;
+        let mut copied = false;
+        for i in 0..self.results.len().max(1) {
+            let row = self.results.get(i);
+            let text = row.map(|r| r.text.as_str()).unwrap_or(&self.output);
+            ui.push_id(("translation", i), |ui| {
+                card(ui).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        if let Some(row) = row {
+                            ui.add(
+                                Label::new(
+                                    txt(
+                                        row.name.chars().take(13).collect::<String>(),
+                                        15.,
+                                        pal(ui).accent,
+                                    )
+                                    .strong(),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(&row.name);
+                            if let Some(ms) = row.elapsed {
+                                small(ui, format!("{ms} ms"))
                             } else {
-                                "译文将显示在这里"
-                            },
-                            17.,
-                            MUTED,
-                        ));
-                    } else {
-                        ui.add(
-                            Label::new(txt(&self.output, 19., INK))
-                                .wrap()
-                                .selectable(true),
-                        );
+                                ui.spinner();
+                            }
+                        } else {
+                            title(ui, "译文");
+                            if !self.result_caption.is_empty() {
+                                small(ui, &self.result_caption)
+                            }
+                        }
+                        right(ui, |ui| {
+                            if btn(ui, "复制译文").clicked() && !text.is_empty() {
+                                self.ctx.copy_text(text.to_string());
+                                copied = true;
+                            }
+                            if btn(ui, "朗读").clicked() && !text.is_empty() {
+                                speak = Some(text.to_string());
+                            }
+                        });
+                    });
+                    if let Some(r) = row.filter(|r| !r.error.is_empty()) {
+                        ui.label(txt(&r.error, 14., pal(ui).red));
+                        return;
                     }
-                });
-        });
+                    ScrollArea::vertical()
+                        .id_salt("out")
+                        .max_height(if multiple { 185. } else { out_h })
+                        .auto_shrink([false, multiple])
+                        .show(ui, |ui| {
+                            if text.is_empty() {
+                                ui.label(txt(
+                                    if self.working == Some(0) {
+                                        "正在等待翻译服务…"
+                                    } else {
+                                        "译文将显示在这里"
+                                    },
+                                    16.,
+                                    pal(ui).muted,
+                                ));
+                            } else {
+                                ui.add(
+                                    Label::new(txt(text, self.state.size as f32, pal(ui).ink))
+                                        .wrap()
+                                        .selectable(true),
+                                );
+                            }
+                        });
+                })
+            });
+        }
+        if copied {
+            self.note("已复制译文", false)
+        }
+        if let Some(text) = speak {
+            self.launch(2, text)
+        }
     }
     fn history_page(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
@@ -325,7 +469,7 @@ impl App {
                 continue;
             }
             ui.push_id(i, |ui| {
-                card().show(ui, |ui| {
+                card(ui).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     let mins = std::time::UNIX_EPOCH
                         .elapsed()
@@ -353,8 +497,12 @@ impl App {
                             }
                         });
                     });
-                    ui.add(Label::new(txt(&r.source, 14., MUTED)).truncate());
-                    ui.add(Label::new(txt(&r.result, 16., INK)).wrap().selectable(true));
+                    ui.add(Label::new(txt(&r.source, 14., pal(ui).muted)).truncate());
+                    ui.add(
+                        Label::new(txt(&r.result, 16., pal(ui).ink))
+                            .wrap()
+                            .selectable(true),
+                    );
                 })
             });
         }
@@ -366,12 +514,190 @@ impl App {
             self.current = 0;
         }
     }
+
+    fn settings(&mut self, ui: &mut Ui) {
+        card(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            title(ui, "界面与阅读");
+            let before = (
+                self.state.theme,
+                self.state.font,
+                self.state.size,
+                self.state.compact,
+            );
+            ui.horizontal(|ui| {
+                ui.label("外观");
+                for (i, s) in ["浅色", "深色", "跟随系统"].iter().enumerate() {
+                    ui.selectable_value(&mut self.state.theme, i, *s);
+                }
+                right(ui, |ui| {
+                    ui.checkbox(&mut self.state.compact, "紧凑布局");
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.label("字体");
+                let names = ["微软雅黑", "宋体", "黑体"];
+                ComboBox::from_id_salt("typeface")
+                    .selected_text(names[self.state.font])
+                    .width(116.)
+                    .show_ui(ui, |ui| {
+                        for (i, name) in names.iter().enumerate() {
+                            ui.selectable_value(&mut self.state.font, i, *name);
+                        }
+                    });
+                ui.add_space(4.);
+                ui.label("正文字号");
+                ui.add(Slider::new(&mut self.state.size, 14..=28));
+            });
+            ui.label(txt(
+                "早上好，今天的计划   Good morning.",
+                self.state.size as f32,
+                pal(ui).ink,
+            ));
+            if before
+                != (
+                    self.state.theme,
+                    self.state.font,
+                    self.state.size,
+                    self.state.compact,
+                )
+            {
+                if before.0 != self.state.theme || before.1 != self.state.font {
+                    theme(&self.ctx, self.state.theme, self.state.font);
+                }
+                self.save();
+            }
+        });
+        card(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                title(ui, "快捷键与唤窗");
+                right(ui, |ui| {
+                    if primary(ui, "应用快捷键") {
+                        if let Some(c) = &self.control {
+                            if let Err(e) = c.apply(self.shortcuts.clone()) {
+                                self.key_warning = e.clone();
+                                self.note(e, true)
+                            } else {
+                                self.note("正在注册快捷键…", false)
+                            }
+                        }
+                    }
+                    if btn(ui, "恢复默认").clicked() {
+                        self.shortcuts = Default::default();
+                    }
+                });
+            });
+            small(
+                ui,
+                "输入组合键，例如 Alt+Q、Ctrl+Shift+T 或 F8。注册失败时保留旧键。",
+            );
+            for (i, labels) in [["划词", "输入"], ["剪贴板", "截图识别"]]
+                .iter()
+                .enumerate()
+            {
+                ui.columns(2, |cols| {
+                    for (j, ui) in cols.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add_sized([64., 28.], Label::new(labels[j]));
+                            ui.add(
+                                TextEdit::singleline(&mut self.shortcuts.keys[i * 2 + j])
+                                    .desired_width(ui.available_width()),
+                            );
+                        });
+                    }
+                });
+            }
+            ui.checkbox(
+                &mut self.shortcuts.follow,
+                "唤起时跟随鼠标，在当前屏幕工作区内打开",
+            );
+            ui.checkbox(
+                &mut self.shortcuts.copy,
+                "取不到选区时模拟 Ctrl+C（会替换剪贴板）",
+            );
+            if ui
+                .checkbox(&mut self.state.enter, "按 Enter 翻译，Shift + Enter 换行")
+                .changed()
+            {
+                self.save()
+            }
+            if !self.key_warning.is_empty() {
+                ui.label(txt(&self.key_warning, 13., pal(ui).red));
+            }
+        });
+        card(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            title(ui, "后台运行");
+            if ui
+                .checkbox(&mut self.autostart, "登录 Windows 时启动到托盘")
+                .changed()
+            {
+                if let Err(e) = crate::desktop::set_autostart(self.autostart) {
+                    self.autostart = crate::desktop::autostart();
+                    self.note(e, true)
+                }
+            }
+            if ui
+                .checkbox(&mut self.state.tray_close, "点击关闭按钮时隐藏到托盘")
+                .changed()
+            {
+                self.save()
+            }
+            small(ui, "Esc 隐藏窗口，托盘左键打开、右键退出。");
+            if !self.tray && self.preview.is_none() {
+                small(ui, "托盘暂不可用，将最小化到任务栏。")
+            }
+        });
+    }
+    fn comparisons(&mut self, ui: &mut Ui) {
+        let mut changed = false;
+        card(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            title(ui, "对比翻译");
+            small(
+                ui,
+                "勾选最多两项，和主引擎并行翻译。仅手动开启「对比」后才同时发送原文。",
+            );
+            for p in self
+                .list
+                .iter()
+                .filter(|p| p.kind == "translate" && p.name != self.state.selected[0])
+            {
+                let mut checked = self.state.compare.contains(&p.name);
+                let n = self
+                    .state
+                    .compare
+                    .iter()
+                    .filter(|s| **s != self.state.selected[0])
+                    .count();
+                if ui
+                    .add_enabled(
+                        checked || n < 2,
+                        Checkbox::new(&mut checked, format!("{}   ·   {}", p.name, p.route())),
+                    )
+                    .changed()
+                {
+                    self.state.compare.retain(|v| v != &p.name);
+                    if checked {
+                        self.state.compare.push(p.name.clone())
+                    }
+                    changed = true;
+                }
+            }
+        });
+        if changed {
+            self.comparing = false;
+            self.save();
+        }
+    }
+
     fn services_page(&mut self, ui: &mut Ui) {
         if self.draft.is_some() {
             self.edit_service(ui);
             return;
         }
-        card().show(ui, |ui| {
+        card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 title(ui, "默认服务");
@@ -413,7 +739,8 @@ impl App {
                 self.save()
             }
         });
-        card().show(ui,|ui|{
+        self.comparisons(ui);
+        card(ui).show(ui,|ui|{
             ui.set_width(ui.available_width());
             ui.horizontal(|ui|{
                 title(ui,"插件");
@@ -426,32 +753,13 @@ impl App {
                 });
             });
             small(ui,"每个插件一个文件夹，包含 plugin.json。独立进程以当前用户身份运行，请仅安装信任的插件。");
-            for msg in &self.warnings{ui.label(txt(msg,13.,RED));}
-        });
-        card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            title(ui, "全局快捷键");
-            small(
-                ui,
-                "Ctrl + Alt + Q   划词      /      Ctrl + Alt + V   剪贴板文字",
-            );
-            small(
-                ui,
-                "Ctrl + Alt + W   输入      /      Ctrl + Alt + O   识别剪贴板图片",
-            );
-            small(
-                ui,
-                "Esc   最小化待命      /      Win + Shift + S   系统截图",
-            );
-            if !self.key_warning.is_empty() {
-                ui.label(txt(&self.key_warning, 13., RED));
-            }
+            for msg in &self.warnings{ui.label(txt(msg,13.,pal(ui).red));}
         });
     }
     fn edit_service(&mut self, ui: &mut Ui) {
         let mut p = self.draft.take().unwrap();
         let mut keep = true;
-        card().show(ui, |ui| {
+        card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             title(ui, "OpenAI 兼容服务");
             small(ui, "支持内网与外网模型。保存后会切换到新服务。");
@@ -509,6 +817,36 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         self.receive();
+        if self.probing && !self.quitting {
+            if ctx.cumulative_pass_nr() > 2 {
+                if let Some(msg) = crate::desktop::monitor_probe(self.probe_phase) {
+                    self.monitor_report.push_str(&msg);
+                    self.probe_phase += 1;
+                } else {
+                    self.monitor_report += &format!(
+                        "tray={} registration={}\n",
+                        self.tray,
+                        if self.key_warning.is_empty() {
+                            "ok"
+                        } else {
+                            &self.key_warning
+                        }
+                    );
+                    std::fs::write(self.root.join("monitors.txt"), &self.monitor_report).unwrap();
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.quitting
+            && self.state.tray_close
+            && self.tray
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            crate::desktop::hide();
+        }
         if let Some(step) = self.preview {
             if self.working.is_none() {
                 ctx.request_repaint();
@@ -535,13 +873,23 @@ impl eframe::App for App {
                     if self.current == 0 {
                         self.current = 2;
                         self.preview = Some(3)
+                    } else if self.current == 2 {
+                        self.current = 3;
+                        self.preview = Some(6);
+                        self.state.theme = 1;
+                        theme(ctx, 1, 0)
                     } else {
                         ctx.send_viewport_cmd(ViewportCommand::Close)
                     }
                 }
             }
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, eg::Key::Enter)) && self.current == 0 {
+        if self.current == 0
+            && ctx.input_mut(|i| {
+                i.consume_key(Modifiers::CTRL, eg::Key::Enter)
+                    || (self.state.enter && i.consume_key(Modifiers::NONE, eg::Key::Enter))
+            })
+        {
             self.translate()
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, eg::Key::Escape)) {
@@ -550,7 +898,11 @@ impl eframe::App for App {
             } else if self.current != 0 {
                 self.current = 0
             } else {
-                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                if self.tray {
+                    crate::desktop::hide()
+                } else {
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                }
             }
         }
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.first().and_then(|d| d.path.clone()))
@@ -563,28 +915,29 @@ impl eframe::App for App {
                 self.note("请拖入 PNG、JPG 或 BMP 图片", true)
             }
         }
+        let tone = colors(ctx.style().visuals.dark_mode);
         TopBottomPanel::top("header")
             .exact_height(62.)
             .frame(
                 Frame::new()
-                    .fill(WHITE)
+                    .fill(tone.white)
                     .inner_margin(Margin::symmetric(20, 0)),
             )
             .show(ctx, |ui| self.header(ui));
         TopBottomPanel::bottom("status")
             .frame(
                 Frame::new()
-                    .fill(BG)
+                    .fill(tone.bg)
                     .inner_margin(Margin::symmetric(22, 10)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     let color = if self.failure {
-                        RED
+                        pal(ui).red
                     } else if self.working.is_some() {
-                        ACCENT
+                        pal(ui).accent
                     } else {
-                        GREEN
+                        pal(ui).green
                     };
                     let (r, _) = ui.allocate_exact_size(vec2(8., 8.), Sense::hover());
                     ui.painter().circle_filled(r.center(), 4., color);
@@ -592,29 +945,41 @@ impl eframe::App for App {
                         Label::new(txt(
                             &self.status,
                             13.,
-                            if self.failure { RED } else { MUTED },
+                            if self.failure {
+                                pal(ui).red
+                            } else {
+                                pal(ui).muted
+                            },
                         ))
                         .wrap(),
                     );
                     if ui.available_width() > 160. {
-                        right(ui, |ui| small(ui, "Ctrl + Alt + Q   划词"))
+                        right(ui, |ui| {
+                            small(ui, format!("{}   划词", self.state.shortcuts.keys[0]))
+                        })
                     }
                 });
             });
         CentralPanel::default()
             .frame(
                 Frame::new()
-                    .fill(BG)
+                    .fill(tone.bg)
                     .inner_margin(Margin::symmetric(20, 14)),
             )
             .show(ctx, |ui| {
                 ScrollArea::vertical()
                     .id_salt(("page", self.current))
                     .auto_shrink([false, false])
-                    .show(ui, |ui| match self.current {
-                        0 => self.translate_page(ui),
-                        1 => self.history_page(ui),
-                        _ => self.services_page(ui),
+                    .show(ui, |ui| {
+                        if self.state.compact {
+                            ui.spacing_mut().item_spacing.y = 4.;
+                        }
+                        match self.current {
+                            0 => self.translate_page(ui),
+                            1 => self.history_page(ui),
+                            2 => self.services_page(ui),
+                            _ => self.settings(ui),
+                        }
                     });
             });
     }

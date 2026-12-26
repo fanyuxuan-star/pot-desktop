@@ -2,6 +2,7 @@
 mod app;
 mod desktop;
 mod plugins;
+mod recorder;
 mod ui;
 mod win;
 use eframe::egui;

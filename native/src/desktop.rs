@@ -4,8 +4,9 @@ use std::{
     mem::size_of,
     ptr::{null, null_mut},
     sync::{
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Sender},
-        OnceLock,
+        Arc, OnceLock,
     },
     thread,
     time::Duration,
@@ -30,9 +31,9 @@ use windows_sys::{
         },
     },
 };
-pub const TITLE: &str = "Pot Native 0.2";
+pub const TITLE: &str = "Pot Native 0.2.1";
 fn window() -> HWND {
-    unsafe { FindWindowW(null(), w!("Pot Native 0.2")) }
+    unsafe { FindWindowW(null(), w!("Pot Native 0.2.1")) }
 }
 fn cursor() -> POINT {
     let mut p = POINT::default();
@@ -280,6 +281,12 @@ impl Default for Shortcuts {
         }
     }
 }
+pub fn win_down() -> bool {
+    unsafe { GetKeyState(VK_LWIN as i32) < 0 || GetKeyState(VK_RWIN as i32) < 0 }
+}
+pub fn main_held(name: &str) -> bool {
+    parse(name).is_ok_and(|(_, vk)| unsafe { GetKeyState(vk as i32) < 0 })
+}
 type Combo = (u32, u32);
 fn parse(s: &str) -> Res<Combo> {
     let mut mods = 0;
@@ -319,13 +326,26 @@ fn parse(s: &str) -> Res<Combo> {
     }
     Ok((mods, keys[0]))
 }
+pub const ACTIONS: [&str; 4] = ["划词翻译", "输入翻译", "剪贴板", "文字识别"];
 impl Shortcuts {
+    pub fn alt_numbers(&mut self) {
+        self.keys[3] = "Alt+1".into();
+        self.keys[1] = "Alt+2".into();
+        self.keys[0] = "Alt+3".into();
+    }
+    fn action(&self, combo: Combo) -> Option<usize> {
+        self.keys.iter().position(|s| parse(s).ok() == Some(combo))
+    }
     fn parse_all(&self) -> Res<Vec<Combo>> {
         let mut v = vec![];
         for s in &self.keys {
             let c = parse(s)?;
-            if v.contains(&c) {
-                return Err(format!("重复快捷键：{s}"));
+            if let Some(other) = v.iter().position(|existing| *existing == c) {
+                return Err(format!(
+                    "{} 与 {} 重复：{s}",
+                    ACTIONS[other],
+                    ACTIONS[v.len()]
+                ));
             }
             v.push(c)
         }
@@ -345,7 +365,13 @@ fn bind(active: &mut Vec<(Combo, i32)>, cfg: &Shortcuts, initial: bool) -> Res<(
                 .find(|&id| !active.iter().chain(new.iter()).any(|(_, n)| *n == id))
                 .unwrap();
             if RegisterHotKey(null_mut(), id, c.0 | MOD_NOREPEAT, c.1) == 0 {
-                errors.push(cfg.keys[i].as_str());
+                let code = GetLastError();
+                let why = if code == ERROR_HOTKEY_ALREADY_REGISTERED {
+                    "已被占用".into()
+                } else {
+                    std::io::Error::from_raw_os_error(code as i32).to_string()
+                };
+                errors.push(format!("{} {}：{why}", ACTIONS[i], cfg.keys[i]));
             } else {
                 new.push((c, id))
             }
@@ -369,7 +395,7 @@ fn bind(active: &mut Vec<(Combo, i32)>, cfg: &Shortcuts, initial: bool) -> Res<(
     if errors.is_empty() {
         Ok(())
     } else {
-        Err(format!("注册失败，可能被占用：{}", errors.join("、")))
+        Err(format!("注册失败：{}", errors.join("；")))
     }
 }
 fn clipboard() -> Res<String> {
@@ -443,6 +469,7 @@ pub enum Key {
     Image,
     Warning(String),
     Applied(Shortcuts),
+    Captured(String),
     Tray(bool),
     Quit,
 }
@@ -453,8 +480,12 @@ const END: u32 = WM_APP + 6;
 pub struct Control {
     thread: u32,
     tx: Sender<Shortcuts>,
+    recording: Arc<AtomicBool>,
 }
 impl Control {
+    pub fn recording(&self, on: bool) {
+        self.recording.store(on, Ordering::SeqCst);
+    }
     pub fn apply(&self, cfg: Shortcuts) -> Res<()> {
         cfg.parse_all()?;
         self.tx.send(cfg).map_err(|e| e.to_string())?;
@@ -520,6 +551,8 @@ unsafe fn tray() -> NOTIFYICONDATAW {
     data
 }
 pub fn start(ctx: Context, tx: Sender<Key>, mut cfg: Shortcuts) -> Control {
+    let recording = Arc::new(AtomicBool::new(false));
+    let capturing = recording.clone();
     let (cmd, rx) = mpsc::channel();
     let (id, ready) = mpsc::channel();
     thread::spawn(move || unsafe {
@@ -580,11 +613,15 @@ pub fn start(ctx: Context, tx: Sender<Key>, mut cfg: Shortcuts) -> Control {
                     else {
                         continue;
                     };
-                    match cfg
-                        .keys
-                        .iter()
-                        .position(|s| parse(s).ok().as_ref() == Some(combo))
-                    {
+                    let action = cfg.action(*combo);
+                    // A registered combination is consumed by Windows before it reaches egui.
+                    if capturing.load(Ordering::SeqCst) && GetForegroundWindow() == window() {
+                        if let Some(slot) = action {
+                            post(Key::Captured(cfg.keys[slot].clone()));
+                        }
+                        continue;
+                    }
+                    match action {
                         Some(0) => Key::Text(selected(cfg.copy)),
                         Some(1) => Key::Input,
                         Some(2) => Key::Text(clipboard()),
@@ -609,6 +646,7 @@ pub fn start(ctx: Context, tx: Sender<Key>, mut cfg: Shortcuts) -> Control {
     Control {
         thread: ready.recv().unwrap(),
         tx: cmd,
+        recording,
     }
 }
 #[cfg(test)]
@@ -651,6 +689,26 @@ mod tests {
         unsafe {
             UnregisterHotKey(null_mut(), 100);
             for (_, id) in active {
+                UnregisterHotKey(null_mut(), id);
+            }
+        }
+    }
+    #[test]
+    #[ignore = "requires a Windows desktop with Alt+1 through Alt+3 available"]
+    fn windows_alt_numbers() {
+        let mut cfg = Shortcuts::default();
+        cfg.keys[2] = "Ctrl+Shift+Alt+F21".into();
+        cfg.alt_numbers();
+        let mut active = Vec::new();
+        bind(&mut active, &cfg, false).unwrap();
+        for (n, slot) in [(1, 3), (2, 1), (3, 0)] {
+            let combo = (MOD_ALT, 0x30 + n);
+            assert!(active.iter().any(|(k, _)| *k == combo));
+            assert_eq!(cfg.action(combo), Some(slot));
+            println!("Alt+{} => {}", n, ACTIONS[slot]);
+        }
+        for (_, id) in active {
+            unsafe {
                 UnregisterHotKey(null_mut(), id);
             }
         }

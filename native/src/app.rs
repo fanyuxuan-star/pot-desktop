@@ -109,6 +109,8 @@ pub struct App {
     pub draft: Option<Plugin>,
     pub confirm: bool,
     pub search: String,
+    pub recording: Option<crate::recorder::Recorder>,
+    pub rebinding: bool,
     pub key_warning: String,
     pub result_caption: String,
     pub preview: Option<usize>,
@@ -159,6 +161,8 @@ impl App {
             confirm: false,
             search: String::new(),
             key_warning: String::new(),
+            recording: None,
+            rebinding: false,
             result_caption: String::new(),
             preview: None,
             generation: 0,
@@ -331,12 +335,45 @@ impl App {
     pub fn translate(&mut self) {
         self.launch(0, self.input.trim().to_string())
     }
+    pub fn record(&mut self, slot: Option<usize>) {
+        if let Some(c) = &self.control {
+            c.recording(slot.is_some());
+        }
+        self.recording = slot.map(crate::recorder::Recorder::new);
+    }
+    pub fn shortcut_failure(&mut self, e: String) {
+        self.record(None);
+        self.rebinding = false;
+        self.shortcuts = self.state.shortcuts.clone();
+        self.key_warning = e.clone();
+        self.note(e, true);
+    }
+    pub fn apply_keys(&mut self) {
+        self.record(None);
+        if self.rebinding {
+            return;
+        }
+        if let Some(c) = &self.control {
+            match c.apply(self.shortcuts.clone()) {
+                Ok(()) => {
+                    self.rebinding = true;
+                    self.note("正在注册快捷键…", false)
+                }
+                Err(e) => self.shortcut_failure(e),
+            }
+        }
+    }
     pub fn receive(&mut self) {
         while let Ok(key) = self.keys.try_recv() {
             match key {
+                Key::Captured(name) => {
+                    if let Some(r) = &mut self.recording {
+                        r.registered(name)
+                    }
+                    continue;
+                }
                 Key::Warning(e) => {
-                    self.key_warning = e.clone();
-                    self.note(e, true);
+                    self.shortcut_failure(e);
                     continue;
                 }
                 Key::Tray(on) => {
@@ -347,6 +384,8 @@ impl App {
                     continue;
                 }
                 Key::Applied(cfg) => {
+                    self.rebinding = false;
+                    self.shortcuts = cfg.clone();
                     self.state.shortcuts = cfg;
                     self.key_warning.clear();
                     self.note("快捷键与唤窗设置已生效", false);
@@ -360,6 +399,7 @@ impl App {
                 }
                 _ => {}
             }
+            self.record(None);
             self.current = 0;
             self.ctx
                 .send_viewport_cmd(ViewportCommand::Minimized(false));

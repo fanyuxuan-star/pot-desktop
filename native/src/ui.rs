@@ -515,6 +515,57 @@ impl App {
         }
     }
 
+    fn update_recording(&mut self, ctx: &Context) {
+        let Some(recorder) = &mut self.recording else {
+            return;
+        };
+        let win = crate::desktop::win_down();
+        let outcome = ctx.input_mut(|input| {
+            if !input.focused
+                || input.pointer.any_pressed()
+                || input.consume_key(Modifiers::NONE, eg::Key::Escape)
+                || input.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        Event::Key {
+                            key: eg::Key::Escape,
+                            pressed: true,
+                            ..
+                        }
+                    )
+                })
+            {
+                return Ok(Some(None));
+            }
+            for event in &input.events {
+                recorder.event(event, win)?;
+            }
+            input.events.retain(|e| {
+                !matches!(
+                    e,
+                    Event::Key { .. } | Event::Text(_) | Event::Paste(_) | Event::Copy | Event::Cut
+                )
+            });
+            if recorder.released(input.modifiers, win)
+                && !crate::desktop::main_held(&recorder.candidate)
+            {
+                return Ok(Some(Some((recorder.slot, recorder.candidate.clone()))));
+            }
+            Ok(None)
+        });
+        match outcome {
+            Ok(Some(None)) => {
+                self.record(None);
+                self.note("已取消录制", false)
+            }
+            Ok(Some(Some((slot, name)))) => {
+                self.shortcuts.keys[slot] = name;
+                self.apply_keys();
+            }
+            Err(e) => self.shortcut_failure(e),
+            Ok(None) => ctx.request_repaint_after(std::time::Duration::from_millis(32)),
+        }
+    }
     fn settings(&mut self, ui: &mut Ui) {
         card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -573,49 +624,87 @@ impl App {
             ui.horizontal(|ui| {
                 title(ui, "快捷键与唤窗");
                 right(ui, |ui| {
-                    if primary(ui, "应用快捷键") {
-                        if let Some(c) = &self.control {
-                            if let Err(e) = c.apply(self.shortcuts.clone()) {
-                                self.key_warning = e.clone();
-                                self.note(e, true)
-                            } else {
-                                self.note("正在注册快捷键…", false)
-                            }
+                    ui.add_enabled_ui(!self.rebinding, |ui| {
+                        if btn(ui, "恢复默认").clicked() {
+                            self.shortcuts = Default::default();
+                            self.apply_keys();
                         }
-                    }
-                    if btn(ui, "恢复默认").clicked() {
-                        self.shortcuts = Default::default();
-                    }
+                        if btn(ui, "Alt+1 / 2 / 3")
+                            .on_hover_text("Alt+1 文字识别，Alt+2 输入翻译，Alt+3 划词翻译")
+                            .clicked()
+                        {
+                            self.shortcuts.alt_numbers();
+                            self.apply_keys();
+                        }
+                    });
                 });
             });
             small(
                 ui,
-                "输入组合键，例如 Alt+Q、Ctrl+Shift+T 或 F8。注册失败时保留旧键。",
+                if self.recording.is_some() {
+                    "正在录制 · 松开全部按键后自动保存，按 Esc 取消。"
+                } else {
+                    "点击快捷键，再按下组合键，松开即保存。支持主键盘数字、字母和 F 键。"
+                },
             );
-            for (i, labels) in [["划词", "输入"], ["剪贴板", "截图识别"]]
-                .iter()
-                .enumerate()
-            {
-                ui.columns(2, |cols| {
-                    for (j, ui) in cols.iter_mut().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.add_sized([64., 28.], Label::new(labels[j]));
-                            ui.add(
-                                TextEdit::singleline(&mut self.shortcuts.keys[i * 2 + j])
-                                    .desired_width(ui.available_width()),
-                            );
-                        });
-                    }
-                });
-            }
-            ui.checkbox(
-                &mut self.shortcuts.follow,
-                "唤起时跟随鼠标，在当前屏幕工作区内打开",
-            );
-            ui.checkbox(
-                &mut self.shortcuts.copy,
-                "取不到选区时模拟 Ctrl+C（会替换剪贴板）",
-            );
+            ui.add_enabled_ui(!self.rebinding, |ui| {
+                for pair in [[3, 1], [0, 2]] {
+                    ui.columns(2, |cols| {
+                        for (ui, slot) in cols.iter_mut().zip(pair) {
+                            ui.horizontal(|ui| {
+                                ui.add_sized([66., 32.], Label::new(crate::desktop::ACTIONS[slot]));
+                                let rec = self.recording.as_ref().filter(|r| r.slot == slot);
+                                let label = if let Some(r) = rec {
+                                    r.label(ui.input(|i| i.modifiers), crate::desktop::win_down())
+                                } else {
+                                    self.shortcuts.keys[slot].clone()
+                                };
+                                let palette = pal(ui);
+                                let (fg, bg, edge) = if rec.is_some() {
+                                    (palette.accent, palette.light, palette.accent)
+                                } else {
+                                    (palette.ink, palette.bg, palette.edge)
+                                };
+                                let button = Button::new(txt(label, 14., fg))
+                                    .fill(bg)
+                                    .stroke(Stroke::new(1_f32, edge))
+                                    .corner_radius(8);
+                                let response = ui
+                                    .add_sized([ui.available_width(), 32.], button)
+                                    .on_hover_cursor(CursorIcon::PointingHand);
+                                if response.clicked() {
+                                    response.surrender_focus();
+                                    self.key_warning.clear();
+                                    self.record(Some(slot));
+                                    self.note(
+                                        format!("正在录制：{}", crate::desktop::ACTIONS[slot]),
+                                        false,
+                                    );
+                                }
+                            });
+                        }
+                    });
+                }
+                ui.add_space(4.);
+                if ui
+                    .checkbox(
+                        &mut self.shortcuts.follow,
+                        "唤起时跟随鼠标，在当前屏幕工作区内打开",
+                    )
+                    .changed()
+                {
+                    self.apply_keys()
+                }
+                if ui
+                    .checkbox(
+                        &mut self.shortcuts.copy,
+                        "取不到选区时模拟 Ctrl+C（会替换剪贴板）",
+                    )
+                    .changed()
+                {
+                    self.apply_keys()
+                }
+            });
             if ui
                 .checkbox(&mut self.state.enter, "按 Enter 翻译，Shift + Enter 换行")
                 .changed()
@@ -817,6 +906,10 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         self.receive();
+        let was_recording = self.recording.is_some();
+        if was_recording {
+            self.update_recording(ctx);
+        }
         if self.probing && !self.quitting {
             if ctx.cumulative_pass_nr() > 2 {
                 if let Some(msg) = crate::desktop::monitor_probe(self.probe_phase) {
@@ -892,7 +985,7 @@ impl eframe::App for App {
         {
             self.translate()
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, eg::Key::Escape)) {
+        if !was_recording && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, eg::Key::Escape)) {
             if self.draft.is_some() {
                 self.draft = None
             } else if self.current != 0 {
@@ -982,5 +1075,76 @@ impl eframe::App for App {
                         }
                     });
             });
+    }
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::*;
+    use std::{fs, thread, time::Duration};
+
+    #[test]
+    #[ignore = "Windows desktop: native shortcut registration and temporary settings"]
+    fn settings_to_windows_and_disk() {
+        let dir = std::env::temp_dir().join(format!("pot-bind-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let mut state = State::default();
+        state.shortcuts.keys = ["F17", "F18", "F19", "F20"].map(|k| format!("Alt+Shift+Ctrl+{k}"));
+        let path = dir.join("state.json");
+        fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+        let ctx = Context::default();
+        let mut app = App::new(ctx.clone(), dir.clone());
+        app.current = 3;
+        for (slot, key) in [(3, Key::Num1), (1, Key::Num2), (0, Key::Num3)] {
+            app.record(Some(slot));
+            for (pressed, modifiers) in [(true, Modifiers::ALT), (false, Modifiers::NONE)] {
+                let raw = RawInput {
+                    modifiers,
+                    focused: true,
+                    events: vec![Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed,
+                        repeat: false,
+                        modifiers,
+                    }],
+                    ..Default::default()
+                };
+                let _ = ctx.run(raw, |c| app.update_recording(c));
+                if pressed {
+                    assert!(app.recording.is_some());
+                    assert!(!app.rebinding)
+                }
+            }
+            for _ in 0..100 {
+                app.receive();
+                if !app.rebinding {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10))
+            }
+            assert!(app.key_warning.is_empty(), "{}", app.key_warning);
+            assert!(!app.rebinding);
+            let on_disk: State = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(on_disk.shortcuts.keys[slot], format!("Alt+{}", key.name()));
+        }
+        state.shortcuts.alt_numbers();
+        assert_eq!(app.state.shortcuts, state.shortcuts);
+        app.shortcuts.keys[1] = "Alt+1".into();
+        app.apply_keys();
+        assert!(app.key_warning.contains("重复"));
+        assert_eq!(app.shortcuts, state.shortcuts);
+        app.record(Some(0));
+        let raw = RawInput {
+            focused: false,
+            ..Default::default()
+        };
+        let _ = ctx.run(raw, |c| app.update_recording(c));
+        assert!(app.recording.is_none());
+        assert_eq!(app.shortcuts, state.shortcuts);
+        drop(app);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir.join("plugins")).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 }

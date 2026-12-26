@@ -31,9 +31,9 @@ use windows_sys::{
         },
     },
 };
-pub const TITLE: &str = "Pot Native 0.2.2";
+pub const TITLE: &str = "Pot Native 0.2.3";
 fn window() -> HWND {
-    unsafe { FindWindowW(null(), w!("Pot Native 0.2.2")) }
+    unsafe { FindWindowW(null(), w!("Pot Native 0.2.3")) }
 }
 fn cursor() -> POINT {
     let mut p = POINT::default();
@@ -465,6 +465,7 @@ fn selected(copy: bool) -> Res<String> {
 }
 pub enum Key {
     Input,
+    Selection(Res<String>),
     Text(Res<String>),
     Image(Res<snipping::Image>),
     Warning(String),
@@ -669,7 +670,7 @@ pub fn start(ctx: Context, tx: Sender<Key>, mut cfg: Shortcuts) -> Control {
                         continue;
                     }
                     match action {
-                        Some(0) => Key::Text(selected(cfg.copy)),
+                        Some(0) => Key::Selection(selected(cfg.copy)),
                         Some(1) => Key::Input,
                         Some(2) => Key::Text(clipboard()),
                         Some(3) => {

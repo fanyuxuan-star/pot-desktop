@@ -357,6 +357,33 @@ pub(crate) mod tests {
         }
     }
 
+    pub fn tiny_word(dark: bool) -> Image {
+        unsafe {
+            let f = Frame::new(null_mut(), 42, 17).unwrap();
+            PatBlt(f.dc, 0, 0, 42, 17, WHITENESS);
+            let font = CreateFontW(-14, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, w!("Arial"));
+            let old = SelectObject(f.dc, font);
+            let mut r = RECT {
+                left: 0,
+                top: 0,
+                right: 42,
+                bottom: 17,
+            };
+            DrawTextW(
+                f.dc,
+                w!("hello"),
+                -1,
+                &mut r,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+            SelectObject(f.dc, old);
+            DeleteObject(font);
+            if dark {
+                PatBlt(f.dc, 0, 0, 42, 17, DSTINVERT);
+            }
+            f.crop(r).unwrap()
+        }
+    }
     pub fn fixture_drag() -> Image {
         // Use a generated bitmap only: no desktop pixels, clipboard, or global input.
         unsafe {

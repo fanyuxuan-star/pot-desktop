@@ -91,6 +91,7 @@ pub fn discover(root: &Path) -> (Vec<Plugin>, Vec<String>) {
         ("ocr", "Windows OCR", "windows"),
         ("ocr", "Windows OCR · 英文优先", "windows-en"),
         ("tts", "Windows 语音", "windows"),
+        ("tts", "小米 MiMo TTS", "mimo"),
     ] {
         list.push(Plugin {
             kind: kind.into(),
@@ -131,7 +132,7 @@ pub fn discover(root: &Path) -> (Vec<Plugin>, Vec<String>) {
     (list, warnings)
 }
 
-fn client(direct: bool) -> Res<&'static Client> {
+pub(crate) fn client(direct: bool) -> Res<&'static Client> {
     static DIRECT: OnceLock<Res<Client>> = OnceLock::new();
     static SYSTEM: OnceLock<Res<Client>> = OnceLock::new();
     let cell = if direct { &DIRECT } else { &SYSTEM };
@@ -145,7 +146,7 @@ fn client(direct: bool) -> Res<&'static Client> {
     .as_ref()
     .map_err(Clone::clone)
 }
-fn http(resp: reqwest::Result<Response>) -> Res<Response> {
+pub(crate) fn http(resp: reqwest::Result<Response>) -> Res<Response> {
     let r = resp.map_err(|e| format!("网络连接失败：{}", e.without_url()))?;
     if !r.status().is_success() {
         return Err(format!("服务返回 {}，请检查地址、密钥和模型。", r.status()));
@@ -265,28 +266,10 @@ pub fn run(p: &Plugin, input: &str, target: &str, delta: impl FnMut(&str)) -> Re
 
 fn process(p: &Plugin, input: &str, target: &str) -> Res<String> {
     p.check()?;
-    let mut child = Command::new(p.dir.join(&p.entry))
-        .current_dir(&p.dir)
-        .creation_flags(0x08000000)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(err)?;
-    let mut stdin = child.stdin.take().unwrap();
-    let stdout = child.stdout.take().unwrap();
     let msg = json!({"version":1,"kind":p.kind,"input":input,"target":target});
-    let (tx, rx) = std::sync::mpsc::channel();
-    thread::spawn(move || {
-        let collect = || -> std::io::Result<String> {
-            writeln!(stdin, "{msg}")?;
-            drop(stdin);
-            let mut s = String::new();
-            stdout.take(2_000_000).read_to_string(&mut s)?;
-            Ok(s)
-        };
-        let _ = tx.send(collect());
-    });
+    let mut cmd = Command::new(p.dir.join(&p.entry));
+    cmd.current_dir(&p.dir);
+    let (mut child, rx) = spawn(cmd, msg)?;
     let start = Instant::now();
     loop {
         match child.try_wait() {
@@ -302,15 +285,45 @@ fn process(p: &Plugin, input: &str, target: &str) -> Res<String> {
             }
         }
     }
-    let raw = rx
-        .recv_timeout(Duration::from_secs(1))
-        .map_err(err)?
+    rx.recv_timeout(Duration::from_secs(1)).map_err(err)?
+}
+
+pub type Reply = std::sync::mpsc::Receiver<Res<String>>;
+pub fn spawn(mut cmd: Command, msg: Value) -> Res<(std::process::Child, Reply)> {
+    let tts = msg["kind"] == "tts";
+    let mut child = cmd
+        .creation_flags(0x08000000)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .map_err(err)?;
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let collect = || -> std::io::Result<String> {
+            writeln!(stdin, "{msg}")?;
+            drop(stdin);
+            let mut s = String::new();
+            stdout.take(2_000_000).read_to_string(&mut s)?;
+            Ok(s)
+        };
+        let _ = tx.send(
+            collect()
+                .map_err(err)
+                .and_then(|raw| decode_reply(&raw, tts)),
+        );
+    });
+    Ok((child, rx))
+}
+
+fn decode_reply(raw: &str, tts: bool) -> Res<String> {
     let value: Value = serde_json::from_str(raw.trim()).map_err(err)?;
     if let Some(error) = value["error"].as_str() {
         return Err(error.into());
     }
-    if p.kind == "tts" && value["ok"] == true {
+    if tts && value["ok"] == true {
         return Ok("朗读完成".into());
     }
     nonempty(value["text"].as_str().unwrap_or_default().to_string())

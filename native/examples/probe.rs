@@ -5,6 +5,10 @@ fn main() {
     assert_eq!(v["version"], 1);
     let reply = match v["kind"].as_str().unwrap() {
         "ocr" if v["input"].as_str().unwrap().ends_with(".png") => json!({"text":"image accepted"}),
+        "tts" if v["input"] == "wait" => {
+            std::thread::sleep(std::time::Duration::from_secs(10));
+            json!({"ok":true})
+        }
         "tts" if v["input"] == "hello" => json!({"ok":true}),
         "translate" => {
             json!({"text":format!("{}:{}",v["target"].as_str().unwrap(),v["input"].as_str().unwrap())})

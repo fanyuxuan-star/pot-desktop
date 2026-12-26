@@ -35,7 +35,10 @@ pub struct Record {
 pub struct State {
     pub selected: [String; 3],
     pub lang: usize,
-    pub auto: bool,
+    pub auto: bool, // legacy clipboard shortcut
+    pub auto_selection: bool,
+    pub auto_ocr: bool,
+    pub mimo: crate::mimo::Settings,
     pub history: Vec<Record>,
     pub remember: bool,
     pub shortcuts: Shortcuts,
@@ -57,6 +60,9 @@ impl Default for State {
             ],
             lang: 0,
             auto: false,
+            auto_selection: true,
+            auto_ocr: true,
+            mimo: Default::default(),
             history: vec![],
             remember: true,
             shortcuts: Shortcuts::default(),
@@ -73,7 +79,7 @@ impl Default for State {
 pub const KINDS: [&str; 3] = ["translate", "ocr", "tts"];
 enum Event {
     Part(u64, String, String),
-    Done(u64, usize, String, String, Res<String>, u128),
+    Done(u64, usize, String, String, Res<String>, u128, bool),
 }
 #[derive(Default)]
 pub struct Translation {
@@ -102,6 +108,8 @@ pub struct App {
     pub output: String,
     pub status: String,
     pub failure: bool,
+    pub speech: Option<crate::speech::Speech>,
+    pub mimo_key: String,
     pub working: Option<usize>,
     pub current: usize,
     pub focus: bool,
@@ -153,6 +161,8 @@ impl App {
             output: String::new(),
             status: "就绪".into(),
             failure: false,
+            speech: None,
+            mimo_key: String::new(),
             working: None,
             current: 0,
             focus: true,
@@ -244,7 +254,41 @@ impl App {
             .iter()
             .find(|p| p.kind == KINDS[kind] && p.name == self.state.selected[kind])
     }
+    pub fn stop_speech(&mut self) {
+        if self.speech.take().is_some() {
+            self.note("已停止朗读", false);
+        }
+    }
+    pub fn reading(&self, source: usize) -> bool {
+        self.speech.as_ref().is_some_and(|s| s.source == source)
+    }
+    pub fn read(&mut self, source: usize, text: &str) {
+        let same = self.reading(source);
+        self.stop_speech();
+        if same {
+            return;
+        }
+        let Some(p) = self.provider(2) else {
+            self.note("请选择语音插件", true);
+            return;
+        };
+        match crate::speech::Speech::start(
+            source,
+            p,
+            text,
+            LANGS[self.state.lang].0,
+            &self.state.mimo,
+        ) {
+            Ok(s) => {
+                self.speech = Some(s);
+                self.note("正在朗读…", false);
+                self.ctx.request_repaint();
+            }
+            Err(e) => self.note(e, true),
+        }
+    }
     pub fn invalidate(&mut self) {
+        self.stop_speech();
         self.generation += 1;
         self.working = None;
         self.output.clear();
@@ -261,6 +305,7 @@ impl App {
         input: String,
         mut image: Option<crate::snipping::Image>,
     ) {
+        self.stop_speech();
         if kind != 1 && input.trim().is_empty() {
             self.note("请先输入文字", true);
             return;
@@ -305,6 +350,7 @@ impl App {
         self.working = Some(kind);
         self.note(["翻译中…", "正在识别图片…", "正在朗读…"][kind], false);
         for p in providers {
+            let captured = image.is_some();
             let image = image.take();
             let input = input.clone();
             let tx = self.tx.clone();
@@ -339,6 +385,7 @@ impl App {
                     p.name,
                     result,
                     now.elapsed().as_millis(),
+                    captured,
                 ));
                 ctx.request_repaint();
             });
@@ -376,6 +423,18 @@ impl App {
         }
     }
     pub fn receive(&mut self) {
+        if let Some(s) = &mut self.speech {
+            if let Some(result) = s.poll() {
+                self.speech = None;
+                match result {
+                    Ok(msg) => self.note(msg, false),
+                    Err(e) => self.note(e, true),
+                }
+            } else {
+                self.ctx
+                    .request_repaint_after(std::time::Duration::from_millis(60));
+            }
+        }
         while let Ok(key) = self.keys.try_recv() {
             match key {
                 Key::Captured(name) => {
@@ -416,17 +475,23 @@ impl App {
             self.ctx
                 .send_viewport_cmd(ViewportCommand::Minimized(false));
             self.ctx.send_viewport_cmd(ViewportCommand::Focus);
+            self.stop_speech();
+            let auto = if matches!(&key, Key::Selection(_)) {
+                self.state.auto_selection
+            } else {
+                self.state.auto
+            };
             match key {
                 Key::Input => self.focus = true,
-                Key::Text(Ok(t)) => {
+                Key::Selection(Ok(t)) | Key::Text(Ok(t)) => {
                     self.invalidate();
                     self.input = t;
                     self.comparing = false;
-                    if self.state.auto {
+                    if auto {
                         self.translate()
                     }
                 }
-                Key::Text(Err(e)) => self.note(e, true),
+                Key::Selection(Err(e)) | Key::Text(Err(e)) => self.note(e, true),
                 Key::Image(Ok(image)) => {
                     self.invalidate();
                     self.launch_with_image(1, String::new(), Some(image));
@@ -442,7 +507,7 @@ impl App {
                         row.text.push_str(&s);
                     }
                 }
-                Event::Done(id, kind, input, name, r, ms) if id == self.generation => {
+                Event::Done(id, kind, input, name, r, ms, captured) if id == self.generation => {
                     if kind == 0 {
                         if let Some(row) = self.results.iter_mut().find(|row| row.name == name) {
                             row.elapsed = Some(ms);
@@ -486,6 +551,10 @@ impl App {
                                 self.output.clear();
                                 self.result_caption.clear();
                                 self.current = 0;
+                                if captured && self.state.auto_ocr && !self.input.trim().is_empty()
+                                {
+                                    self.translate();
+                                }
                             }
                         }
                         Err(msg) => self.note(msg, true),
@@ -516,6 +585,7 @@ mod tests {
         let mut app = App::new(Context::default(), dir.clone());
         let (tx, rx) = mpsc::channel();
         app.keys = rx;
+        app.state.auto_ocr = false;
         app.current = 3;
         app.working = Some(0);
         tx.send(Key::Image(Ok(image))).unwrap();
@@ -537,6 +607,66 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Windows OCR and packaged POT_TEST_GLOSSARY directory; no network"]
+    fn shortcut_translation_flow() {
+        let dir = std::env::temp_dir().join(format!("pot-flow-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let mut app = App::new(Context::default(), dir.clone());
+        let (tx, rx) = mpsc::channel();
+        app.keys = rx;
+        app.state.remember = false;
+        app.list.push(Plugin {
+            kind: "translate".into(),
+            name: "test".into(),
+            driver: "process".into(),
+            entry: "glossary.exe".into(),
+            dir: PathBuf::from(std::env::var_os("POT_TEST_GLOSSARY").unwrap()),
+            ..Default::default()
+        });
+        app.state.selected[0] = "test".into();
+        let wait = |a: &mut App| {
+            for _ in 0..500 {
+                a.receive();
+                if a.working.is_none() {
+                    break;
+                }
+                thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(!a.failure && a.working.is_none(), "{}", a.status);
+        };
+        app.input = "typing".into();
+        tx.send(Key::Input).unwrap();
+        wait(&mut app);
+        assert!(app.results.is_empty());
+        tx.send(Key::Selection(Ok("hello".into()))).unwrap();
+        wait(&mut app);
+        assert_eq!(app.results[0].text, "你好");
+        app.state.auto_selection = false;
+        tx.send(Key::Selection(Ok("world".into()))).unwrap();
+        wait(&mut app);
+        assert!(app.results.is_empty());
+        assert_eq!(app.input, "world");
+        for dark in [false, true] {
+            tx.send(Key::Image(Ok(crate::snipping::tests::tiny_word(dark))))
+                .unwrap();
+            wait(&mut app);
+            println!(
+                "42x17 dark={dark} -> {} -> {}",
+                app.input, app.results[0].text
+            );
+            assert_eq!(app.input.trim().to_lowercase().replace(' ', ""), "hello");
+            assert_eq!(app.results[0].text, "你好");
+        }
+        app.save();
+        let state: State =
+            serde_json::from_slice(&fs::read(dir.join("state.json")).unwrap()).unwrap();
+        assert!(state.auto_ocr && !state.auto_selection && !state.auto);
+        drop(app);
+        fs::remove_file(dir.join("state.json")).unwrap();
+        fs::remove_dir(dir.join("plugins")).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+    #[test]
     fn legacy_settings_compatible() {
         let state:State=serde_json::from_str(r#"{"selected":["my-api","Windows OCR","Windows 语音"],"lang":1,"auto":true,"remember":false,"history":[]}"#).unwrap();
         assert_eq!(state.selected[0], "my-api");
@@ -544,5 +674,6 @@ mod tests {
             state.shortcuts.follow && state.compare.is_empty() && !state.remember && state.auto
         );
         assert_eq!(state.size, 18);
+        assert!(state.auto_selection && state.auto_ocr);
     }
 }

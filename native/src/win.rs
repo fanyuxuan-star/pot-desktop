@@ -140,7 +140,51 @@ pub fn clipboard_image() -> Res<PathBuf> {
     save_image(data)
 }
 
+// Tiny selections often clip the margin around a glyph. Supply context to the
+// detector without reading any pixels outside the user's selection.
+fn prepare_word(data: arboard::ImageData<'_>) -> Res<arboard::ImageData<'_>> {
+    let (w, h) = (data.width, data.height);
+    if w == 0 || h == 0 {
+        return Err("图片为空".into());
+    }
+    if h > 64 || w > 900 {
+        return Ok(data);
+    }
+    use image::{imageops, Rgba, RgbaImage};
+    let src =
+        RgbaImage::from_raw(w as u32, h as u32, data.bytes.into_owned()).ok_or("图像尺寸错误")?;
+    let scale = 64u32.div_ceil(h as u32).clamp(2, 4);
+    let mut enlarged = imageops::resize(
+        &src,
+        w as u32 * scale,
+        h as u32 * scale,
+        imageops::FilterType::CatmullRom,
+    );
+    let mut corners = [
+        *src.get_pixel(0, 0),
+        *src.get_pixel(w as u32 - 1, 0),
+        *src.get_pixel(0, h as u32 - 1),
+        *src.get_pixel(w as u32 - 1, h as u32 - 1),
+    ];
+    corners.sort_by_key(|p| p.0[..3].iter().map(|&c| c as u16).sum::<u16>());
+    let mut bg = Rgba(corners[2].0);
+    if bg.0[..3].iter().map(|&c| c as u16).sum::<u16>() < 300 {
+        imageops::invert(&mut enlarged);
+        for c in &mut bg.0[..3] {
+            *c = 255 - *c;
+        }
+    }
+    let mut out = RgbaImage::from_pixel(enlarged.width() + 32, enlarged.height() + 32, bg);
+    imageops::replace(&mut out, &enlarged, 16, 16);
+    Ok(arboard::ImageData {
+        width: out.width() as usize,
+        height: out.height() as usize,
+        bytes: out.into_raw().into(),
+    })
+}
+
 pub fn save_image(data: arboard::ImageData<'_>) -> Res<PathBuf> {
+    let data = prepare_word(data)?;
     let filename = format!(
         "pot-{}-{}.png",
         std::process::id(),

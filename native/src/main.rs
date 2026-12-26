@@ -1,14 +1,20 @@
 #![windows_subsystem = "windows"]
 mod app;
 mod desktop;
+mod mimo;
 mod plugins;
 mod recorder;
 mod snipping;
+mod speech;
 mod ui;
 mod win;
 use eframe::egui;
 use std::{fs, time::Instant};
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--speech-worker")) {
+        speech::worker();
+        return;
+    }
     let start = Instant::now();
     let root = std::env::current_exe()
         .unwrap()

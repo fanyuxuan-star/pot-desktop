@@ -167,6 +167,10 @@ impl App {
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .clicked()
                 {
+                    if !active {
+                        self.stop_speech();
+                        self.mimo_key.clear();
+                    }
                     self.current = i;
                     self.confirm = false;
                 }
@@ -196,6 +200,7 @@ impl App {
                 }
             });
         if self.state.selected[k] != old {
+            self.stop_speech();
             if k == 0 {
                 self.comparing = false;
                 self.invalidate()
@@ -239,8 +244,17 @@ impl App {
                         self.invalidate();
                         self.focus = true
                     }
-                    if btn(ui, "朗读").clicked() {
-                        self.launch(2, self.input.clone())
+                    if btn(
+                        ui,
+                        if self.reading(0) {
+                            "停止朗读"
+                        } else {
+                            "朗读"
+                        },
+                    )
+                    .clicked()
+                    {
+                        self.read(0, &self.input.clone())
                     }
                     if btn(ui, "截图识别")
                         .on_hover_text("拖动框选，松开自动识别 · Esc 或右键取消")
@@ -397,8 +411,18 @@ impl App {
                                 self.ctx.copy_text(text.to_string());
                                 copied = true;
                             }
-                            if btn(ui, "朗读").clicked() && !text.is_empty() {
-                                speak = Some(text.to_string());
+                            if btn(
+                                ui,
+                                if self.reading(i + 1) {
+                                    "停止朗读"
+                                } else {
+                                    "朗读"
+                                },
+                            )
+                            .clicked()
+                                && !text.is_empty()
+                            {
+                                speak = Some((i + 1, text.to_string()));
                             }
                         });
                     });
@@ -435,8 +459,8 @@ impl App {
         if copied {
             self.note("已复制译文", false)
         }
-        if let Some(text) = speak {
-            self.launch(2, text)
+        if let Some((source, text)) = speak {
+            self.read(source, &text)
         }
     }
     fn history_page(&mut self, ui: &mut Ui) {
@@ -628,6 +652,30 @@ impl App {
         });
         card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            title(ui, "自动翻译");
+            let before = (
+                self.state.auto_selection,
+                self.state.auto_ocr,
+                self.state.auto,
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut self.state.auto_selection, "划词后");
+                ui.checkbox(&mut self.state.auto_ocr, "截图识别后");
+                ui.checkbox(&mut self.state.auto, "剪贴板快捷键");
+            });
+            small(ui, "自动发送给当前主翻译服务；手动输入仍需确认。");
+            if before
+                != (
+                    self.state.auto_selection,
+                    self.state.auto_ocr,
+                    self.state.auto,
+                )
+            {
+                self.save();
+            }
+        });
+        card(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 title(ui, "快捷键与唤窗");
                 right(ui, |ui| {
@@ -788,6 +836,53 @@ impl App {
         }
     }
 
+    fn mimo_settings(&mut self, ui: &mut Ui) {
+        title(ui, "小米 MiMo · 在线朗读");
+        small(ui, "仅点朗读时将文字发送至 api.xiaomimimo.com。");
+        ui.horizontal(|ui| {
+            ui.label("API Key");
+            ui.add(
+                TextEdit::singleline(&mut self.mimo_key)
+                    .password(true)
+                    .hint_text("保存到 Windows 凭据管理器")
+                    .desired_width(215.),
+            );
+            if btn(ui, "保存密钥").clicked() {
+                match crate::mimo::save_key(&self.mimo_key) {
+                    Ok(()) => {
+                        self.mimo_key.clear();
+                        self.note("MiMo 密钥已保存", false);
+                    }
+                    Err(e) => self.note(e, true),
+                }
+            }
+        });
+        let m = &mut self.state.mimo;
+        let before = m.clone();
+        ui.horizontal_wrapped(|ui| {
+            for (i, label) in ["预置音色", "音色设计", "音色复刻"].iter().enumerate() {
+                ui.selectable_value(&mut m.model, i, *label);
+            }
+        });
+        if m.model == 0 {
+            ui.add(TextEdit::singleline(&mut m.voice).hint_text("音色名称 · mimo_default"));
+        } else if m.model == 2 {
+            small(ui, "朗读时会上传声音样本，请使用已获授权的音频。");
+            ui.add(
+                TextEdit::singleline(&mut m.sample)
+                    .hint_text("本地 WAV / MP3 完整路径")
+                    .desired_width(f32::INFINITY),
+            );
+        }
+        ui.add(
+            TextEdit::singleline(&mut m.style)
+                .hint_text("风格指令（可选），如：语速稍慢，发音清晰")
+                .desired_width(f32::INFINITY),
+        );
+        if before != *m {
+            self.save();
+        }
+    }
     fn services_page(&mut self, ui: &mut Ui) {
         if self.draft.is_some() {
             self.edit_service(ui);
@@ -819,14 +914,9 @@ impl App {
                 });
             }
             ui.separator();
-            if ui
-                .checkbox(
-                    &mut self.state.auto,
-                    "划词或剪贴板快捷键唤起时，自动提交给所选翻译服务",
-                )
-                .changed()
-            {
-                self.save()
+            if self.provider(2).is_some_and(|p| p.driver == "mimo") {
+                self.mimo_settings(ui);
+                ui.separator();
             }
             if ui
                 .checkbox(&mut self.state.remember, "在本机保存最近 100 条翻译记录")
@@ -944,6 +1034,7 @@ impl eframe::App for App {
             && self.state.tray_close
             && self.tray
         {
+            self.stop_speech();
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             crate::desktop::hide();
         }
@@ -993,7 +1084,9 @@ impl eframe::App for App {
             self.translate()
         }
         if !was_recording && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, eg::Key::Escape)) {
-            if self.draft.is_some() {
+            if self.speech.is_some() {
+                self.stop_speech();
+            } else if self.draft.is_some() {
                 self.draft = None
             } else if self.current != 0 {
                 self.current = 0
@@ -1053,7 +1146,13 @@ impl eframe::App for App {
                         ))
                         .wrap(),
                     );
-                    if ui.available_width() > 160. {
+                    if self.speech.is_some() {
+                        right(ui, |ui| {
+                            if btn(ui, "停止朗读  Esc").clicked() {
+                                self.stop_speech();
+                            }
+                        });
+                    } else if ui.available_width() > 160. {
                         right(ui, |ui| {
                             small(ui, format!("{}   划词", self.state.shortcuts.keys[0]))
                         })

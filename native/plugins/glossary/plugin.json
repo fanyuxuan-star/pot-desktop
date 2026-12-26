@@ -1,0 +1,6 @@
+{
+  "kind": "translate",
+  "name": "离线词典 · 示例",
+  "driver": "process",
+  "entry": "glossary.exe"
+}

@@ -1,4 +1,4 @@
-use crate::{plugins::Res, snipping, win};
+use crate::{plugins::Res, snipping};
 use eframe::egui::Context;
 use std::{
     mem::size_of,
@@ -31,9 +31,9 @@ use windows_sys::{
         },
     },
 };
-pub const TITLE: &str = "Pot Native 0.2.5";
+pub const TITLE: &str = "Pot Native 0.2.6";
 fn window() -> HWND {
-    unsafe { FindWindowW(null(), w!("Pot Native 0.2.5")) }
+    unsafe { FindWindowW(null(), w!("Pot Native 0.2.6")) }
 }
 // Keep native window controls, hit-testing and snapping. Older Windows versions
 // ignore unsupported attributes and retain their system caption colors.
@@ -431,12 +431,21 @@ fn clipboard() -> Res<String> {
 }
 fn selected(copy: bool) -> Res<String> {
     let source = unsafe { GetForegroundWindow() };
-    let first = win::selection();
+    if source.is_null() {
+        return Err("请先选中要翻译的文字。".into());
+    }
+    let first = crate::resident::probe_selection(
+        source as usize,
+        Duration::from_millis(if copy { 160 } else { 600 }),
+    );
+    if unsafe { GetForegroundWindow() } != source {
+        return Err("前台窗口已切换，请重新划词。".into());
+    }
     if first.is_ok() || !copy {
         return first;
     }
     unsafe {
-        for _ in 0..40 {
+        for _ in 0..100 {
             if [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]
                 .iter()
                 .all(|k| GetAsyncKeyState(*k as i32) >= 0)
@@ -451,7 +460,7 @@ fn selected(copy: bool) -> Res<String> {
                 .iter()
                 .any(|k| GetAsyncKeyState(*k as i32) < 0)
         {
-            return first;
+            return Err("请松开快捷键再试，复制时需要保持原窗口处于前台。".into());
         }
         let before = GetClipboardSequenceNumber();
         let inputs = [
@@ -471,9 +480,9 @@ fn selected(copy: bool) -> Res<String> {
             },
         });
         if SendInput(4, inputs.as_ptr(), size_of::<INPUT>() as i32) != 4 {
-            return first;
+            return Err("当前窗口未接受 Ctrl+C，请手动复制后使用剪贴板快捷键。".into());
         }
-        for _ in 0..30 {
+        for _ in 0..55 {
             thread::sleep(Duration::from_millis(10));
             if GetForegroundWindow() != source {
                 break;
@@ -487,7 +496,7 @@ fn selected(copy: bool) -> Res<String> {
             }
         }
     }
-    first
+    Err("未复制到新的选中文字，请重新划词或手动复制。".into())
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum Key {

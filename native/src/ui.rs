@@ -276,7 +276,6 @@ impl App {
                     let edit = TextEdit::multiline(&mut self.input)
                         .frame(false)
                         .desired_width(f32::INFINITY)
-                        .hint_text("输入或粘贴文字，也可以拖入一张图片…")
                         .font(FontId::proportional(self.state.size as f32));
                     let response = ui.add_sized([ui.available_width(), h], edit);
                     if self.focus {
@@ -423,17 +422,7 @@ impl App {
                         .max_height(if multiple { 185. } else { out_h })
                         .auto_shrink([false, multiple])
                         .show(ui, |ui| {
-                            if text.is_empty() {
-                                ui.label(txt(
-                                    if self.working == Some(0) {
-                                        "正在等待翻译服务…"
-                                    } else {
-                                        "译文将显示在这里"
-                                    },
-                                    16.,
-                                    pal(ui).muted,
-                                ));
-                            } else {
+                            if !text.is_empty() {
                                 ui.add(
                                     Label::new(txt(text, self.state.size as f32, pal(ui).ink))
                                         .wrap()
@@ -1023,6 +1012,11 @@ impl eframe::App for App {
         let _ = resident::request(&cmd);
     }
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.frame_ui(ctx)
+    }
+}
+impl App {
+    pub fn frame_ui(&mut self, ctx: &Context) {
         self.receive();
         if let Some(end) = self.test_until {
             if std::time::Instant::now() >= end {

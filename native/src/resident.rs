@@ -64,6 +64,7 @@ impl Session {
 #[derive(Serialize, Deserialize)]
 pub enum Request {
     Ready,
+    Presented,
     Apply(Shortcuts),
     Recording(bool),
     Snip,
@@ -149,6 +150,52 @@ pub fn connect(a: &mut App, tx: Sender<Key>) {
     });
 }
 
+// Keep UI Automation and its providers out of the long-lived tray process.
+// Only the source HWND goes in; the selected text never touches argv or disk.
+pub fn selection_worker() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let Ok(source) = read_line::<usize>(&mut io::stdin().lock()) else {
+        return;
+    };
+    if source != 0 && unsafe { GetForegroundWindow() } as usize == source {
+        let _ = write_line(&mut io::stdout().lock(), &crate::win::selection());
+    }
+}
+pub fn probe_selection(source: usize, timeout: std::time::Duration) -> Res<String> {
+    let mut child = Command::new(std::env::current_exe().map_err(err)?)
+        .arg("--selection-worker")
+        .creation_flags(0x08000000)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(err)?;
+    let mut input = child.stdin.take().unwrap();
+    let output = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let result = read_line::<Res<String>>(&mut BufReader::new(output));
+        let _ = tx.send(result);
+    });
+    let response = write_line(&mut input, &source).map_err(err).and_then(|_| {
+        rx.recv_timeout(timeout)
+            .map_err(|_| "系统读取选区超时，请重新选择文字。".to_owned())?
+            .map_err(|_| "读取选区失败，请重新选择文字。".to_owned())?
+    });
+    // Even a provider hung in COM teardown must not block the hotkey thread.
+    thread::spawn(move || {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::{
+            Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject,
+        };
+        if unsafe { WaitForSingleObject(child.as_raw_handle(), 250) } != WAIT_OBJECT_0 {
+            let _ = child.kill();
+        }
+        let _ = child.wait();
+    });
+    response
+}
+
 enum Event {
     Action(Key),
     Command(Request),
@@ -227,7 +274,11 @@ pub fn run(root: &Path, start: Instant) -> io::Result<()> {
                 } else if background && tray && warning.is_empty() {
                     continue;
                 }
-                Key::Input
+                if test {
+                    Key::Selection(Ok("hello".into()))
+                } else {
+                    Key::Input
+                }
             }
             Event::Action(Key::Warning(e)) => {
                 warning = e.clone();
@@ -239,6 +290,12 @@ pub fn run(root: &Path, start: Instant) -> io::Result<()> {
             }
             Event::Action(Key::Quit) if ui.is_none() => break,
             Event::Action(k) => k,
+            Event::Command(Request::Presented) => {
+                if bench {
+                    report += &format!("present_ms={}\n", launched.elapsed().as_millis());
+                }
+                continue;
+            }
             Event::Command(Request::Ready) => {
                 if bench {
                     report += &format!("layout_ms={}\n", launched.elapsed().as_millis());
@@ -272,7 +329,9 @@ pub fn run(root: &Path, start: Instant) -> io::Result<()> {
                     report += &format!(
                         "closed={} restored={} tray={}\n",
                         cycle,
-                        sleeping && session.input == "hello" && session.output == "你好",
+                        sleeping
+                            && session.input == "hello"
+                            && session.results.first().is_some_and(|r| r.text == "你好"),
                         tray
                     );
                     fs::write(root.join("startup.txt"), &report)?;

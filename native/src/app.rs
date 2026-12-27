@@ -222,11 +222,11 @@ impl App {
         } else if a.worker {
             crate::resident::connect(&mut a, key_tx);
             if let Ok(cycle) = std::env::var("POT_TEST_CYCLE") {
-                if cycle == "1" {
-                    a.input = "hello".into();
-                    a.output = "你好".into();
-                }
                 if cycle != "0" {
+                    a.state.selected[0] = "离线词典 · 示例".into();
+                    a.state.remember = false;
+                    a.state.speak_selection = false;
+                    a.state.auto_selection = true;
                     a.test_until = Some(Instant::now() + std::time::Duration::from_millis(850));
                 }
             }

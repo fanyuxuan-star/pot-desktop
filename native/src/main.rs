@@ -1,8 +1,10 @@
 #![windows_subsystem = "windows"]
 mod app;
 mod desktop;
+mod gdi;
 mod mimo;
 mod plugins;
+mod raster;
 mod recorder;
 mod resident;
 mod snipping;
@@ -12,6 +14,10 @@ mod win;
 use eframe::egui;
 use std::{fs, time::Instant};
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--selection-worker")) {
+        resident::selection_worker();
+        return;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--speech-worker")) {
         speech::worker();
         return;
@@ -69,45 +75,52 @@ fn main() {
         centered: true,
         ..Default::default()
     };
+    let make = move |ctx: &egui::Context| {
+        let mut app = app::App::new(ctx.clone(), root.clone());
+        // Share the already decoded original Pot icon with the navigation bar.
+        app.logo = logo.map(|icon| {
+            ctx.load_texture(
+                "pot-logo",
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [icon.width as usize, icon.height as usize],
+                    &icon.rgba,
+                ),
+                egui::TextureOptions::LINEAR,
+            )
+        });
+        if app.state.shortcuts.follow && app.preview.is_none() {
+            desktop::place_initial()
+        }
+        if std::env::var_os("POT_BENCH").is_some() {
+            let once = std::sync::Once::new();
+            ctx.on_end_pass(
+                "startup",
+                std::sync::Arc::new(move |_| {
+                    once.call_once(|| {
+                        if worker {
+                            let _ = resident::request(&resident::Request::Ready);
+                            return;
+                        }
+                        let _ = fs::write(
+                            root.join("startup.txt"),
+                            start.elapsed().as_millis().to_string(),
+                        );
+                    });
+                }),
+            );
+        }
+        app
+    };
+    if std::env::var("POT_RENDERER").as_deref() != Ok("gl") {
+        if let Err(e) = gdi::run(options.viewport.with_title(desktop::TITLE), make) {
+            let _ = fs::write(failure, e);
+        }
+        return;
+    }
     let result = eframe::run_native(
         desktop::TITLE,
         options,
-        Box::new(move |cc| {
-            let mut app = app::App::new(cc.egui_ctx.clone(), root.clone());
-            // Share the already decoded original Pot icon with the navigation bar.
-            app.logo = logo.map(|icon| {
-                cc.egui_ctx.load_texture(
-                    "pot-logo",
-                    egui::ColorImage::from_rgba_unmultiplied(
-                        [icon.width as usize, icon.height as usize],
-                        &icon.rgba,
-                    ),
-                    egui::TextureOptions::LINEAR,
-                )
-            });
-            if app.state.shortcuts.follow && app.preview.is_none() {
-                desktop::place_initial()
-            }
-            if std::env::var_os("POT_BENCH").is_some() {
-                let once = std::sync::Once::new();
-                cc.egui_ctx.on_end_pass(
-                    "startup",
-                    std::sync::Arc::new(move |_| {
-                        once.call_once(|| {
-                            if worker {
-                                let _ = resident::request(&resident::Request::Ready);
-                                return;
-                            }
-                            let _ = fs::write(
-                                root.join("startup.txt"),
-                                start.elapsed().as_millis().to_string(),
-                            );
-                        });
-                    }),
-                );
-            }
-            Ok(Box::new(app))
-        }),
+        Box::new(move |cc| Ok(Box::new(make(&cc.egui_ctx)))),
     );
     if let Err(e) = result {
         let _ = fs::write(failure, e.to_string());

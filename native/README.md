@@ -1,15 +1,15 @@
-# Pot Native 0.2.5 • Windows x64
+# Pot Native 0.2.6 • Windows x64
 
-单独的 Rust 应用：egui/eframe + OpenGL，原生窗口，无 Node、WebView 和 JavaScript。
+单独的 Rust 应用：egui + winit，默认使用 CPU 绘制、Windows GDI 显示（兼容模式：启动前设置环境变量 `POT_RENDERER=gl`，使用 eframe + OpenGL），原生窗口，无 Node、WebView 和 JavaScript。
 从 feat/local-improvements 分出，旧版 Pot 文件、配置与数据库独立保留，未迁移旧插件或历史。
 此版以 Windows 日常翻译为主，未实现旧版全部功能（如同步和自动更新）。
 
 ## 打开和使用
 
-将整个 PotNative 文件夹放到当前用户可写的位置，双击 pot-native.exe。Esc 隐藏到托盘，默认点 × 退出。在设置中可改为关闭到托盘。托盘为单实例。开启窗口时会多一个同名界面进程；回到托盘后释放整个界面和图形驱动，托盘进程保留热键、原文与译文。两者通过匿名管道传输，会话快照不写入文件。运行中的识别或翻译会先最小化等待结束再回收；仅点最小化按钮不会释放界面。
+将整个 PotNative 文件夹放到当前用户可写的位置，双击 pot-native.exe。Esc 隐藏到托盘，默认点 × 退出。在设置中可改为关闭到托盘。托盘为单实例。开启窗口时会多一个同名界面进程；回到托盘后释放整个界面及绘图资源，托盘进程保留热键、原文与译文。两者通过匿名管道传输，会话快照不写入文件。运行中的识别或翻译会先最小化等待结束再回收；仅点最小化按钮不会释放界面。
 
 - 输入英文，Ctrl + Enter 翻译。默认 Google 翻译是联网服务（非正式接口，可用性取决于网络及服务方）。如为内部文档，请先在「服务」选择自己的内网服务。不会自动切换外部服务。
-- Ctrl + Alt + Q 取选区（基于 Windows UI Automation，非所有应用都支持）。若取不到，手动 Ctrl + C 复制后按 Ctrl + Alt + V。Ctrl + Alt + I 唤起输入。划词默认自动翻译；输入等待手动确认，剪贴板快捷键沿用之前的设定。
+- Ctrl + Alt + Q 取选区（基于 Windows UI Automation，非所有应用都支持）。系统取词在独立短时进程里执行，不常驻托盘。可在设置开启「取不到选区时模拟 Ctrl+C」：系统取词失败或超时后等待松开修饰键，确认原窗口仍处于前台才模拟复制，会覆盖剪贴板；未检测到新文本则提示失败。也可手动 Ctrl + C 复制后按 Ctrl + Alt + V。Ctrl + Alt + I 唤起输入。划词默认自动翻译；输入等待手动确认，剪贴板快捷键沿用之前的设定。
 - 按「文字识别」快捷键（Alt+1 预设，初始默认 Ctrl + Alt + O）或点「截图识别」。Pot 隐藏并定格各屏幕，左键拖出选区，松手自动调用当前 OCR；Esc 或右键取消。仅选区传给 OCR，不改剪贴板。也可点「粘贴」读取剪贴板图片（文字优先），或拖入 PNG/JPEG/BMP。截图识别成功后默认自动翻译，拖入文件、粘贴图片只识别。任一边小于 3 像素视为误点；高度不超过 64 且宽度不超过 900 像素的小截图会放大 2–4 倍并补边，深底反色，不会读取框外像素。Windows OCR 使用系统语言包，英文优先选项没有 en-US 引擎时回退到系统识别。识别结果可能需要校对。
 - 设置 → 自动翻译：划词、截图识别、剪贴板快捷键独立开关。只发给当前主翻译引擎，不自动对比；内网文本请先切换到内网服务或关闭自动翻译。
 - 设置 → 英文原文自动朗读：「划词后」「截图识别后」可单独启用，独立于自动翻译。朗读与翻译并行，只读原文一次。手动输入、剪贴板快捷键和文件不触发。轻量判断适用于含英文字母的拉丁文字，不是完整语种识别，其他拉丁语种也可能被朗读。新安装默认关闭；内网内容建议使用 Windows 本地语音。
@@ -71,7 +71,7 @@ API 密钥只填环境变量名，例如 POT_API_KEY，实际值由启动程序�
 
 ## 从源码构建
 
-在仓库根目录运行 PowerShell：`./native/build.ps1`。需要 Windows x64 Rust 工具链，此版用 Windows GNU + MinGW 构建。输出 .tools/release-025/PotNative/ 和 dist/PotNative-0.2.5-windows-x64.zip；如已运行，请退出后再打包。首次构建需要联网下载校验官方 ONNX 与字典，缓存位于 .tools/paddle。脚本会更新内置词典示例和 Paddle 插件；自定义插件请使用独立目录。
+在仓库根目录运行 PowerShell：`./native/build.ps1`。需要 Windows x64 Rust 工具链，此版用 Windows GNU + MinGW 构建。输出 .tools/release-026/PotNative/ 和 dist/PotNative-0.2.6-windows-x64.zip；如已运行，请退出后再打包。首次构建需要联网下载校验官方 ONNX 与字典，缓存位于 .tools/paddle。脚本会更新内置词典示例和 Paddle 插件；自定义插件请使用独立目录。
 
 在 native 目录中：
 - `cargo test --release --locked` 普通离线测试（依赖需已缓存）。
@@ -79,7 +79,7 @@ API 密钥只填环境变量名，例如 POT_API_KEY，实际值由启动程序�
 - 在独立测试包中运行 `pot-native.exe --smoke`，加载自带词典后输出 preview-0.png、preview-2.png、preview-3.png 并退出。加 --compare-test 会额外将固定测试句发送给 Google 翻译。--monitor-test 在本机各显示器验证窗口位置，结果写入 monitors.txt。设置 POT_BENCH=1 另记 main 到首轮 egui 布局结束的毫秒数，不含操作系统加载、最终呈现或翻译时间。
 - 将 POT_TEST_IMAGE 设为 preview-0.png 绝对路径后，`cargo test --release --bin pot-native -- --include-ignored --nocapture` 还测试 Paddle 进程识别、临时快捷键冲突、Windows OCR、SAPI 合成临时 WAV、进程协议和联网翻译（固定字符串 Good morning）。
 
-- 用无个人配置的独立发布目录，设置 POT_BENCH=1 后执行 pot-native.exe --background --tray-test，记录托盘就绪（tray-ready.txt）及五轮唤醒到首次布局和会话还原结果（startup.txt），自动退出。仅此测试使用固定文本，未测显示器最终呈现时间。
+- 用无个人配置的独立发布目录，设置 POT_BENCH=1 后执行 pot-native.exe --background --tray-test，记录托盘就绪（tray-ready.txt）及五轮唤醒到首次布局、GDI 首帧提交和会话还原结果（startup.txt），自动退出。首轮注入固定划词事件 hello，由离线词典翻译，后续检查原文及译文是否恢复，不含系统取词时间，未测显示器最终呈现时间。
 
 ### 小米 MiMo TTS
 在「服务 → 语音朗读 TTS」选「小米 MiMo TTS」。填写 API Key，点「保存密钥」，保存位置是当前用户的 Windows 凭据管理器（PotNative/MiMo），不写入 state.json。也可不保存而设置环境变量 MIMO_API_KEY 后重新启动。网络使用系统代理设置，请求固定发送至 https://api.xiaomimimo.com/v1/chat/completions 。选择此服务后，手动和自动朗读都会发送待朗读文字、风格和所选音色参数。

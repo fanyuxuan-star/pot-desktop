@@ -230,6 +230,7 @@ impl App {
                     if !active {
                         self.stop_speech();
                         self.mimo_key.clear();
+                        self.cancel_edit();
                     }
                     self.current = i;
                     self.confirm = false;
@@ -1031,7 +1032,9 @@ impl App {
                     ui.add_sized([114., 30.], Label::new(*label));
                     self.choose(ui, k);
                     if let Some(p) = self.provider(k) {
-                        if p.driver == "openai" && btn(ui, "编辑").clicked() {
+                        if matches!(p.driver.as_str(), "openai" | "qwen-mt")
+                            && btn(ui, "编辑").clicked()
+                        {
                             self.draft = Some(p.clone())
                         }
                     }
@@ -1071,29 +1074,110 @@ impl App {
         let mut keep = true;
         card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            title(ui, "OpenAI 兼容服务");
-
+            let mt = p.is_mt();
+            title(
+                ui,
+                if mt {
+                    "千问机翻 · Qwen-MT"
+                } else {
+                    "OpenAI 兼容服务"
+                },
+            );
             for (label, value, hint) in [
                 ("服务名称", &mut p.name, "例如：内网翻译"),
-                ("接口地址", &mut p.url, "填到 /v1 或 /chat/completions"),
-                ("模型名称", &mut p.model, "填写接口实际使用的模型 ID"),
                 (
-                    "密钥环境变量（可选）",
-                    &mut p.key_env,
-                    "例如 POT_API_KEY，勿填写密钥本身",
+                    "接口地址",
+                    &mut p.url,
+                    if mt {
+                        "填入百炼工作空间的兼容地址，结尾为 /compatible-mode/v1"
+                    } else {
+                        "填到 /v1 或 /chat/completions"
+                    },
+                ),
+                (
+                    "模型名称",
+                    &mut p.model,
+                    if mt {
+                        "例如 qwen-mt-lite 或 qwen-mt-flash"
+                    } else {
+                        "填写接口实际使用的模型 ID"
+                    },
                 ),
             ] {
                 ui.label(label).hint(hint);
                 ui.add(TextEdit::singleline(value).desired_width(f32::INFINITY))
                     .hint(hint);
             }
-            ui.label("自定义提示词（可选）");
-            ui.add(
-                TextEdit::multiline(&mut p.prompt)
-                    .desired_rows(2)
-                    .desired_width(f32::INFINITY),
-            )
-            .hint("留空使用默认提示词，{{target}} 表示目标语言");
+            let has_key = !p.credential_id.is_empty() || !p.key_env.is_empty();
+            ui.horizontal(|ui| {
+                ui.label(if mt || p.auth_required {
+                    "API Key"
+                } else {
+                    "API Key（可选）"
+                })
+                .hint("保存到当前用户的 Windows 凭据管理器，不写入插件文件。");
+                if has_key && self.api_key.is_empty() {
+                    right(ui, |ui| {
+                        if btn(
+                            ui,
+                            if self.clear_key {
+                                "撤销清除"
+                            } else {
+                                "清除密钥"
+                            },
+                        )
+                        .hint("保存后生效，不影响其他服务")
+                        .clicked()
+                        {
+                            self.clear_key = !self.clear_key;
+                        }
+                    });
+                }
+            });
+            let hint = if self.clear_key {
+                "保存后清除密钥"
+            } else if !p.credential_id.is_empty() {
+                "已配置 · 留空不变"
+            } else if !p.key_env.is_empty() {
+                "沿用环境变量 · 输入新密钥可替换"
+            } else {
+                "粘贴 API Key"
+            };
+            let mut field = TextEdit::singleline(&mut *self.api_key)
+                .id_salt("translation-secret")
+                .password(true)
+                .desired_width(f32::INFINITY)
+                .hint_text(hint)
+                .show(ui);
+            field.state.clear_undoer();
+            if field.response.changed() {
+                self.clear_key = false;
+            }
+            if mt {
+                ui.horizontal(|ui| {
+                    ui.label("专业领域")
+                        .hint("可选计算机领域，或输入英文领域说明。");
+                    if btn(ui, "通用").clicked() {
+                        p.prompt.clear();
+                    }
+                    if btn(ui, "计算机领域").clicked() {
+                        p.prompt = "计算机领域".into();
+                    }
+                });
+                ui.add(
+                    TextEdit::singleline(&mut p.prompt)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("通用"),
+                );
+            } else {
+                ui.label("自定义提示词（可选）");
+                ui.add(
+                    TextEdit::multiline(&mut p.prompt)
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY),
+                )
+                .hint("留空使用默认提示词，{{target}} 表示目标语言");
+            }
             ui.horizontal(|ui| {
                 ui.checkbox(&mut p.direct, "强制直连（不走代理）");
                 ui.checkbox(&mut p.stream, "流式输出");
@@ -1105,8 +1189,9 @@ impl App {
                 {
                     match self.save_plugin(p.clone()) {
                         Ok(()) => {
-                            self.invalidate();
-                            self.note("已保存服务", false);
+                            if !self.failure {
+                                self.note("已保存服务", false);
+                            }
                             keep = false;
                             self.current = 0
                         }
@@ -1120,6 +1205,8 @@ impl App {
         });
         if keep {
             self.draft = Some(p)
+        } else {
+            self.cancel_edit();
         }
     }
 }
@@ -1229,8 +1316,16 @@ impl App {
                     .unwrap();
                     if self.current == 0 {
                         self.current = 2;
+                        if std::env::args().any(|arg| arg == "--service-preview") {
+                            let mut p = Plugin::qwen();
+                            p.url = "https://example.invalid/compatible-mode/v1".into();
+                            p.prompt = "计算机领域".into();
+                            self.api_key.push_str("fixture-not-an-api-key");
+                            self.draft = Some(p);
+                        }
                         self.preview = Some(3)
                     } else if self.current == 2 {
+                        self.cancel_edit();
                         self.current = 3;
                         self.preview = Some(6);
                         self.state.theme = 1;
@@ -1256,7 +1351,7 @@ impl App {
             if self.speech.is_some() {
                 self.stop_speech();
             } else if self.draft.is_some() {
-                self.draft = None
+                self.cancel_edit()
             } else if self.current != 0 {
                 self.current = 0
             } else {

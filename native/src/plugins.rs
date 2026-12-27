@@ -26,7 +26,12 @@ pub struct Plugin {
     pub driver: String,
     pub url: String,
     pub model: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub key_env: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub credential_id: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub auth_required: bool,
     pub direct: bool,
     pub stream: bool,
     pub prompt: String,
@@ -35,16 +40,113 @@ pub struct Plugin {
     pub dir: PathBuf,
 }
 
+fn valid_env(name: &str) -> bool {
+    name.len() <= 128
+        && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 impl Plugin {
+    pub fn qwen() -> Self {
+        Self {
+            name: "千问机翻".into(),
+            driver: "qwen-mt".into(),
+            model: "qwen-mt-lite".into(),
+            url: String::new(),
+            direct: false,
+            auth_required: true,
+            ..Self::profile()
+        }
+    }
+    pub fn is_mt(&self) -> bool {
+        self.driver == "qwen-mt"
+            || (self.driver == "openai" && self.model.trim().starts_with("qwen-mt-"))
+    }
+    pub fn endpoint(&self) -> String {
+        let base = self.url.trim().trim_end_matches('/');
+        if base.ends_with("/chat/completions") {
+            base.to_owned()
+        } else {
+            format!("{base}/chat/completions")
+        }
+    }
+    fn body(&self, input: &str, target: &str) -> Res<Value> {
+        let model = self.model.trim();
+        if self.is_mt() {
+            let language = match target {
+                "zh-CN" | "zh" => "Chinese",
+                "en" => "English",
+                "ja" => "Japanese",
+                "ko" => "Korean",
+                "de" => "German",
+                "fr" => "French",
+                _ => return Err("千问机翻暂未配置该目标语言".into()),
+            };
+            let mut options = json!({"source_lang":"auto","target_lang":language});
+            let domain=match self.prompt.trim(){
+                "计算机领域"|"计算机"|"软件开发"=>"Use standard computer science and software engineering terminology. Preserve code, identifiers and commands.",
+                "通用"|"通用领域"=>"",
+                d if d.is_ascii()=>d,
+                _=>return Err("领域提示请用英文填写，或选择「计算机领域」。".into())
+            };
+            if !domain.is_empty() {
+                options["domains"] = json!(domain);
+            }
+            return Ok(
+                json!({"model":model,"stream":self.stream,"messages":[{"role":"user","content":input}],"translation_options":options}),
+            );
+        }
+        let prompt = if self.prompt.trim().is_empty() {
+            format!("Translate the user's text into {target}. Return only the translation. Preserve formatting.")
+        } else {
+            self.prompt.replace("{{target}}", target)
+        };
+        Ok(
+            json!({"model":model,"stream":self.stream,"messages":[{"role":"system","content":prompt},{"role":"user","content":input}]}),
+        )
+    }
+    fn key(&self) -> Res<Option<zeroize::Zeroizing<String>>> {
+        if !self.credential_id.is_empty() {
+            return crate::credentials::read(&self.credential_id, &self.endpoint()).map(Some);
+        }
+        if !self.key_env.is_empty() {
+            if !valid_env(&self.key_env) {
+                return Err(crate::credentials::MISSING.into());
+            }
+            return std::env::var(&self.key_env)
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| Some(zeroize::Zeroizing::new(s)))
+                .ok_or_else(|| "旧版密钥环境变量未配置，请在服务页填写 API Key。".into());
+        }
+        if self.auth_required || self.is_mt() {
+            return Err(crate::credentials::MISSING.into());
+        }
+        Ok(None)
+    }
+
     pub fn check(&self) -> Res<()> {
         if self.name.trim().is_empty() {
             return Err("缺少名称".into());
         }
         match (self.kind.as_str(), self.driver.as_str()) {
-            ("translate", "openai") => {
+            ("translate", "openai" | "qwen-mt") => {
+                if !self.key_env.is_empty() && !valid_env(&self.key_env) {
+                    return Err(crate::credentials::MISSING.into());
+                }
+                if self.is_mt() && !self.model.trim().starts_with("qwen-mt-") {
+                    return Err("请选择 qwen-mt 系列模型。".into());
+                }
+                if self.is_mt() {
+                    self.body("", "zh-CN")?;
+                }
                 let url = reqwest::Url::parse(&self.url).map_err(err)?;
                 if !matches!(url.scheme(), "http" | "https")
                     || url.host().is_none()
+                    || !url.username().is_empty()
+                    || url.password().is_some()
+                    || url.query().is_some()
+                    || url.fragment().is_some()
                     || self.model.trim().is_empty()
                 {
                     return Err("请填写 HTTP 地址和模型名称".into());
@@ -115,8 +217,13 @@ pub fn discover(root: &Path) -> (Vec<Plugin>, Vec<String>) {
         }
         let parse = || -> Res<Plugin> {
             let raw = fs::read_to_string(&path).map_err(err)?;
-            let mut p: Plugin =
-                serde_json::from_str(raw.trim_start_matches('\u{feff}')).map_err(err)?;
+            let mut p: Plugin = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+                .map_err(|_| "插件配置格式错误")?;
+            if !p.key_env.is_empty() && !valid_env(&p.key_env) {
+                use zeroize::Zeroize;
+                p.key_env.zeroize();
+                p.auth_required = true;
+            }
             p.dir = dir.clone();
             p.check()?;
             if list.iter().any(|x| x.name == p.name && x.kind == p.kind) {
@@ -128,6 +235,14 @@ pub fn discover(root: &Path) -> (Vec<Plugin>, Vec<String>) {
             Ok(p) => list.push(p),
             Err(e) => warnings.push(format!("{}: {e}", path.display())),
         }
+    }
+    // Reuse existing Qwen profiles, including those created as OpenAI services.
+    if !list.iter().any(Plugin::is_mt) {
+        let mut mt = Plugin::qwen();
+        while list.iter().any(|x| x.name == mt.name && x.kind == mt.kind) {
+            mt.name.push_str(" · MT");
+        }
+        list.push(mt);
     }
     (list, warnings)
 }
@@ -213,26 +328,20 @@ pub fn run(p: &Plugin, input: &str, target: &str, delta: impl FnMut(&str)) -> Re
                     .collect(),
             )
         }
-        "openai" => {
-            let base = p.url.trim_end_matches('/');
-            let url = if base.ends_with("/chat/completions") {
-                base.to_string()
-            } else {
-                format!("{base}/chat/completions")
-            };
-            let prompt = if p.prompt.trim().is_empty() {
-                format!("Translate the user's text into {target}. Return only the translation. Preserve formatting.")
-            } else {
-                p.prompt.replace("{{target}}", target)
-            };
+        "openai" | "qwen-mt" => {
+            if p.url.is_empty() && p.is_mt() {
+                return Err("请在「服务 → 编辑」配置千问机翻的接口地址和 API Key。".into());
+            }
+            p.check()?;
             let mut req = client(p.direct)?
-                .post(url)
-                .json(&json!({"model":p.model,"stream":p.stream,
-              "messages":[{"role":"system","content":prompt},{"role":"user","content":input}]}));
-            if !p.key_env.is_empty() {
-                let key = std::env::var(&p.key_env)
-                    .map_err(|_| format!("未设置环境变量 {}，设置后请重启。", p.key_env))?;
-                req = req.bearer_auth(key);
+                .post(p.endpoint())
+                .json(&p.body(input, target)?);
+            if let Some(key) = p.key()? {
+                let mut value =
+                    reqwest::header::HeaderValue::from_str(&format!("Bearer {}", key.as_str()))
+                        .map_err(|_| "API Key 格式无效")?;
+                value.set_sensitive(true);
+                req = req.header(reqwest::header::AUTHORIZATION, value);
             }
             let r = http(req.send())?;
             if p.stream
@@ -379,6 +488,145 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn qwen_protocol() {
+        let mut p = Plugin::qwen();
+        p.prompt = "计算机领域".into();
+        let v = p.body("hello", "zh-CN").unwrap();
+        assert_eq!(v["messages"], json!([{"role":"user","content":"hello"}]));
+        let options = &v["translation_options"];
+        assert_eq!(options["source_lang"], "auto");
+        assert_eq!(options["target_lang"], "Chinese");
+        assert!(options["domains"].as_str().unwrap().contains("computer"));
+        assert!(p.key().is_err());
+        p.driver = "openai".into();
+        assert!(p.is_mt());
+        p.prompt.clear();
+        for (code, _) in crate::app::LANGS {
+            let body = p.body("hello", code).unwrap();
+            assert!(body["translation_options"].get("domains").is_none());
+        }
+        p.model = "demo".into();
+        p.key_env = "sk-invalid-demo".into();
+        assert!(!p.key().unwrap_err().contains("sk-invalid-demo"));
+        assert_eq!(
+            p.body("hello", "fr").unwrap()["messages"][0]["role"],
+            "system"
+        );
+    }
+
+    #[test]
+    #[ignore = "Windows Credential Manager: random temporary references and localhost only"]
+    fn credential_profiles() {
+        use crate::{app::App, credentials};
+        use std::net::TcpListener;
+        struct Cleanup(Vec<String>);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                for id in &self.0 {
+                    let _ = credentials::delete(id);
+                }
+            }
+        }
+        let mut cleanup = Cleanup(Vec::new());
+        let dir = std::env::temp_dir().join(format!(
+            "klang-test-{:032x}",
+            windows::core::GUID::new().unwrap().to_u128()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let mut a = App::new(Default::default(), dir.clone());
+        assert_eq!(a.list.iter().filter(|p| p.is_mt()).count(), 1);
+        for mt in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut p = if mt {
+                Plugin::qwen()
+            } else {
+                Plugin {
+                    model: "demo".into(),
+                    ..Plugin::profile()
+                }
+            };
+            p.url = format!("http://{}/v1", listener.local_addr().unwrap());
+            p.direct = true;
+            p.stream = mt;
+            let fake = if mt {
+                "sample-alpha-only"
+            } else {
+                "sample-beta-only"
+            };
+            a.api_key.push_str(fake);
+            a.save_plugin(p).unwrap();
+            let saved = a.provider(0).unwrap().clone();
+            cleanup.0.push(saved.credential_id.clone());
+            assert!(a.api_key.is_empty());
+            for path in [saved.dir.join("plugin.json"), dir.join("state.json")] {
+                assert!(!fs::read_to_string(path).unwrap().contains(fake));
+            }
+            assert!(credentials::read(&saved.credential_id, "https://different.invalid").is_err());
+            a.save_plugin(saved.clone()).unwrap();
+            assert_eq!(a.provider(0).unwrap().credential_id, saved.credential_id);
+            let mut other = saved.clone();
+            other.url.push_str("/changed");
+            assert!(a.save_plugin(other).is_err());
+            let worker = thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut r = BufReader::new(&mut socket);
+                let mut n = 0;
+                let mut authorized = false;
+                loop {
+                    let mut line = String::new();
+                    assert!(r.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.eq_ignore_ascii_case("authorization") {
+                            authorized = v.trim() == format!("Bearer {fake}");
+                        }
+                        if k.eq_ignore_ascii_case("content-length") {
+                            n = v.trim().parse().unwrap();
+                        }
+                    }
+                }
+                assert!(authorized);
+                let mut body = vec![0; n];
+                r.read_exact(&mut body).unwrap();
+                let v: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(v.get("translation_options").is_some(), mt);
+                let (ty, body) = if mt {
+                    ("text/event-stream","data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+                } else {
+                    (
+                        "application/json",
+                        r#"{"choices":[{"message":{"content":"ok"}}]}"#,
+                    )
+                };
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: {ty}\r\n\r\n{body}"
+                )
+                .unwrap();
+            });
+            assert_eq!(run(&saved, "hello", "zh-CN", |_| {}).unwrap(), "ok");
+            worker.join().unwrap();
+            a.api_key.push_str("replacement-test-only");
+            a.save_plugin(saved.clone()).unwrap();
+            let changed = a.provider(0).unwrap().clone();
+            cleanup.0.push(changed.credential_id.clone());
+            assert!(saved.key().is_err());
+            assert!(changed.key().unwrap().is_some());
+            a.clear_key = true;
+            a.save_plugin(changed.clone()).unwrap();
+            assert!(changed.key().is_err());
+            assert!(a.provider(0).unwrap().key().is_err());
+        }
+        drop(a);
+        fs::remove_dir_all(dir).unwrap();
+        println!(
+            "Qwen-MT SSE + OpenAI JSON: stored, retained, endpoint-checked, rotated and cleared"
+        );
+    }
+
     #[test]
     fn load_profiles() {
         let dir = std::env::temp_dir().join(format!("pot-plugins-{}", std::process::id()));

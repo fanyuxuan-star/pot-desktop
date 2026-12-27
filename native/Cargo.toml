@@ -1,6 +1,6 @@
 [package]
 name = "klang"
-version = "0.2.7"
+version = "0.2.8"
 edition = "2021"
 default-run = "klang"
 
@@ -8,6 +8,7 @@ default-run = "klang"
 image = {version="0.25", default-features=false, features=["png","jpeg","ico"]}
 
 [dependencies]
+zeroize = "1.9"
 ab_glyph = "0.2"
 egui-winit = {version="0.31.1", default-features=false, features=["clipboard"]}
 base64 = "0.22"

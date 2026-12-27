@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod app;
+mod credentials;
 mod desktop;
 mod fonts;
 mod gdi;

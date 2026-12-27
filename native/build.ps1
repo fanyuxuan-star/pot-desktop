@@ -10,7 +10,7 @@ Push-Location $PSScriptRoot
 try {
     cargo build --release --locked --bins
     if ($LASTEXITCODE) { throw 'build failed' }
-    $app = "$repo\.tools\release-027\Klang"
+    $app = "$repo\.tools\release-028\Klang"
     $cache = "$repo\.tools\paddle"
     $paddle = "$app\plugins\paddle"
     New-Item -ItemType Directory -Force -Path $cache,$paddle | Out-Null
@@ -39,7 +39,7 @@ try {
     Copy-Item README.md,..\LICENSE $app
     Copy-Item target\release\glossary.exe,plugins\glossary\words.json,plugins\glossary\plugin.json $sample
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $zip = "$dist\Klang-0.2.7-windows-x64.zip"
+    $zip = "$dist\Klang-0.2.8-windows-x64.zip"
     $stream = [IO.File]::Create($zip)
     try {
         $archive = [IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Create)

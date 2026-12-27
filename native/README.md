@@ -1,4 +1,4 @@
-# Klang 0.2.7 • Windows x64
+# Klang 0.2.8 • Windows x64
 
 单独的 Rust 应用：egui + winit，默认使用 CPU 绘制、Windows GDI 显示（兼容模式：启动前设置环境变量 `POT_RENDERER=gl`，使用 eframe + OpenGL），原生窗口，无 Node、WebView 和 JavaScript。
 从 feat/local-improvements 分出，旧版 Pot 文件、配置与数据库独立保留，未迁移旧插件或历史。
@@ -36,7 +36,11 @@
 
 「服务 → 添加模型」，输入名称、含 /v1 的接口地址（也接受完整 /chat/completions 路径）及实际模型 ID。内网默认强制直连；外网按需取消，使用系统代理设置。流式协议为 OpenAI Chat Completions SSE，不支持时取消流式。保存后自动选中新服务，可在服务页编辑当前模型。
 
-API 密钥只填环境变量名，例如 POT_API_KEY，实际值由启动程序的环境提供，设置后重新启动。不要把密钥写进地址、提示词或插件清单。具有当前用户权限的进程插件可以访问继承的环境，只安装可信插件。
+服务 → 翻译服务 → 千问机翻 → 编辑：使用百炼工作空间的兼容地址（以 /compatible-mode/v1 结尾），默认 qwen-mt-lite。已有 qwen-mt-* 模型会沿用原来的服务名和地址。自动识别源语言，仅传一条 user 消息，目标语种及领域通过 translation_options 指定。支持「通用」「计算机领域」或自定义英文领域说明。[阿里云使用说明](https://help.aliyun.com/zh/model-studio/machine-translation)
+
+千问机翻和 OpenAI 兼容服务均可直接在 API Key 密码框粘贴密钥，点「保存并使用」立即生效。密钥存储于当前用户的 Windows 凭据管理器（Klang/Translation/…），插件文件只存引用。不要把密钥写进地址、提示词或插件清单。编辑时留空保留原凭据，输入新值替换，点「清除密钥」并保存会移除密钥并暂停该服务的请求。修改接口地址需重新填写密钥。更换电脑或 Windows 帐号后需要重新填写。无鉴权内网服务新建时可留空；旧版合法的 key_env 环境变量引用保留兼容。请为使用密钥的远程服务配置 HTTPS。
+
+独立测试包可用 `Klang.exe --smoke --service-preview` 预览千问配置页，使用虚构地址和占位值。
 
 也可以手写 plugins/my-model/plugin.json，然后点「重新扫描」：
 
@@ -76,7 +80,7 @@ API 密钥只填环境变量名，例如 POT_API_KEY，实际值由启动程序�
 
 ## 从源码构建
 
-在仓库根目录运行 PowerShell：`./native/build.ps1`。需要 Windows x64 Rust 工具链，此版用 Windows GNU + MinGW 构建。输出 .tools/release-027/Klang/ 和 dist/Klang-0.2.7-windows-x64.zip；如已运行，请退出后再打包。首次构建需要联网下载校验官方 ONNX 与字典，缓存位于 .tools/paddle。脚本会更新内置词典示例和 Paddle 插件；自定义插件请使用独立目录。
+在仓库根目录运行 PowerShell：`./native/build.ps1`。需要 Windows x64 Rust 工具链，此版用 Windows GNU + MinGW 构建。输出 .tools/release-028/Klang/ 和 dist/Klang-0.2.8-windows-x64.zip；如已运行，请退出后再打包。首次构建需要联网下载校验官方 ONNX 与字典，缓存位于 .tools/paddle。脚本会更新内置词典示例和 Paddle 插件；自定义插件请使用独立目录。
 
 在 native 目录中：
 - `cargo test --release --locked` 普通离线测试（依赖需已缓存）。

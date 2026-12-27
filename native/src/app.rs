@@ -140,6 +140,8 @@ pub struct App {
     pub focus: bool,
     pub pin: bool,
     pub draft: Option<Plugin>,
+    pub api_key: zeroize::Zeroizing<String>,
+    pub clear_key: bool,
     pub confirm: bool,
     pub search: String,
     pub font_search: String,
@@ -208,6 +210,8 @@ impl App {
             focus: true,
             pin: false,
             draft: None,
+            api_key: Default::default(),
+            clear_key: false,
             confirm: false,
             search: String::new(),
             font_search: String::new(),
@@ -268,35 +272,87 @@ impl App {
         }
         (self.list, self.warnings) = plugins::discover(&root);
     }
-    pub fn save_plugin(&mut self, p: Plugin) -> Res<()> {
+    pub fn cancel_edit(&mut self) {
+        self.draft = None;
+        self.api_key = Default::default();
+        self.clear_key = false;
+    }
+    pub fn save_plugin(&mut self, mut p: Plugin) -> Res<()> {
+        p.url = p.url.trim().to_owned();
+        p.model = p.model.trim().to_owned();
         p.check()?;
+        let template = p.dir.as_os_str().is_empty() && p.driver == "qwen-mt";
         if self.list.iter().any(|x| {
-            x.name == p.name && x.kind == p.kind && (p.dir.as_os_str().is_empty() || p.dir != x.dir)
+            x.name == p.name
+                && x.kind == p.kind
+                && !(template && x.driver == "qwen-mt" && x.dir.as_os_str().is_empty())
+                && (p.dir.as_os_str().is_empty() || p.dir != x.dir)
         }) {
             return Err("已有同名服务".into());
         }
         let path = if p.dir.as_os_str().is_empty() {
             self.root.join("plugins").join(format!(
-                "model-{}",
-                std::time::UNIX_EPOCH
-                    .elapsed()
-                    .unwrap_or_default()
-                    .as_millis()
+                "model-{:032x}",
+                windows::core::GUID::new().map_err(err)?.to_u128()
             ))
         } else {
             p.dir.clone()
         };
+        let old_id = p.credential_id.clone();
+        let replacing = !self.api_key.trim().is_empty();
+        if !replacing && !self.clear_key {
+            if old_id.is_empty() && p.key_env.is_empty() && (p.auth_required || p.is_mt()) {
+                return Err(crate::credentials::MISSING.into());
+            }
+            if (!old_id.is_empty() || !p.key_env.is_empty())
+                && self
+                    .list
+                    .iter()
+                    .any(|old| old.dir == p.dir && old.endpoint() != p.endpoint())
+            {
+                return Err("接口地址已变更，请重新输入 API Key。".into());
+            }
+        }
         fs::create_dir_all(&path).map_err(err)?;
-        fs::write(
-            path.join("plugin.tmp"),
-            serde_json::to_vec_pretty(&p).map_err(err)?,
-        )
-        .map_err(err)?;
-        fs::rename(path.join("plugin.tmp"), path.join("plugin.json")).map_err(err)?;
+        // Commit the new reference only after the vault write succeeds.
+        // Retain the old credential until the JSON replacement has succeeded.
+        if replacing || self.clear_key {
+            p.credential_id = if replacing {
+                crate::credentials::save(&p.endpoint(), &self.api_key)?
+            } else {
+                String::new()
+            };
+            p.key_env.clear();
+            p.auth_required = true;
+        }
+        let persist = || -> Res<()> {
+            fs::write(
+                path.join("plugin.tmp"),
+                serde_json::to_vec_pretty(&p).map_err(err)?,
+            )
+            .map_err(err)?;
+            fs::rename(path.join("plugin.tmp"), path.join("plugin.json")).map_err(err)
+        };
+        if let Err(e) = persist() {
+            if replacing {
+                let _ = crate::credentials::delete(&p.credential_id);
+            }
+            return Err(e);
+        }
+        let cleanup = if !old_id.is_empty() && old_id != p.credential_id {
+            crate::credentials::delete(&old_id)
+        } else {
+            Ok(())
+        };
+        self.invalidate();
         self.state.selected[0] = p.name;
         self.comparing = false;
         self.reload();
         self.save();
+        self.cancel_edit();
+        if let Err(msg) = cleanup {
+            self.note(msg, true);
+        }
         Ok(())
     }
     pub fn note(&mut self, s: impl Into<String>, fail: bool) {
@@ -540,6 +596,7 @@ impl App {
                 _ => {}
             }
             self.parking = false;
+            self.cancel_edit();
             self.record(None);
             self.current = 0;
             self.ctx

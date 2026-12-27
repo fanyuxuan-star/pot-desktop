@@ -1008,8 +1008,30 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.stop_speech();
+        if !self.worker {
+            return;
+        }
+        self.worker = false; // send the session once, even if teardown repeats
+        use crate::resident::{self, Request};
+        let cmd = if self.parking && !self.quitting {
+            Request::Sleep(resident::Session::take(self))
+        } else {
+            Request::Quit
+        };
+        let _ = resident::request(&cmd);
+    }
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         self.receive();
+        if let Some(end) = self.test_until {
+            if std::time::Instant::now() >= end {
+                self.parking = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
         let was_recording = self.recording.is_some();
         if was_recording {
             self.update_recording(ctx);
@@ -1036,14 +1058,29 @@ impl eframe::App for App {
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
-        if ctx.input(|i| i.viewport().close_requested())
-            && !self.quitting
-            && self.state.tray_close
+        let closing = ctx.input(|i| i.viewport().close_requested());
+        if self.worker
             && self.tray
+            && !self.quitting
+            && (self.parking || (closing && self.state.tray_close))
         {
             self.stop_speech();
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            crate::desktop::hide();
+            let first = !self.parking;
+            self.parking = true;
+            // Never drop an OCR temporary file, a running translation or a pending
+            // shortcut update when the user closes the window. Minimize only until
+            // the job completes. A new hotkey clears parking in App::receive.
+            if self.working.is_some() || self.rebinding {
+                if closing {
+                    ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                }
+                if closing || first {
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                }
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            } else if !closing {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
         }
         if let Some(step) = self.preview {
             if self.working.is_none() {
@@ -1099,7 +1136,13 @@ impl eframe::App for App {
                 self.current = 0
             } else {
                 if self.tray {
-                    crate::desktop::hide()
+                    self.parking = true;
+                    if self.working.is_some() || self.rebinding {
+                        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                    } else {
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
                 } else {
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                 }

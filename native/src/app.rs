@@ -86,7 +86,7 @@ enum Event {
     Part(u64, String, String),
     Done(u64, usize, String, String, Res<String>, u128, bool),
 }
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Translation {
     pub name: String,
     pub text: String,
@@ -114,6 +114,9 @@ pub struct App {
     pub control: Option<desktop::Control>,
     pub tray: bool,
     pub quitting: bool,
+    pub worker: bool,
+    pub parking: bool,
+    pub test_until: Option<Instant>,
     pub autostart: bool,
     pub probing: bool,
     pub probe_phase: usize,
@@ -172,6 +175,9 @@ impl App {
             control: None,
             tray: false,
             quitting: false,
+            worker: std::env::args().any(|arg| arg == "--ui-worker"),
+            parking: false,
+            test_until: None,
             autostart: desktop::autostart(),
             ctx: ctx.clone(),
             root,
@@ -213,6 +219,17 @@ impl App {
             }
             a.preview = Some(0);
             a.translate();
+        } else if a.worker {
+            crate::resident::connect(&mut a, key_tx);
+            if let Ok(cycle) = std::env::var("POT_TEST_CYCLE") {
+                if cycle == "1" {
+                    a.input = "hello".into();
+                    a.output = "你好".into();
+                }
+                if cycle != "0" {
+                    a.test_until = Some(Instant::now() + std::time::Duration::from_millis(850));
+                }
+            }
         } else {
             a.control = Some(desktop::start(ctx, key_tx, a.state.shortcuts.clone()));
         }
@@ -486,9 +503,6 @@ impl App {
                 }
                 Key::Tray(on) => {
                     self.tray = on;
-                    if on && std::env::args().any(|s| s == "--background") {
-                        desktop::hide()
-                    }
                     continue;
                 }
                 Key::Applied(cfg) => {
@@ -507,6 +521,7 @@ impl App {
                 }
                 _ => {}
             }
+            self.parking = false;
             self.record(None);
             self.current = 0;
             self.ctx

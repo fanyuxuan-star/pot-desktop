@@ -4,6 +4,7 @@ mod desktop;
 mod mimo;
 mod plugins;
 mod recorder;
+mod resident;
 mod snipping;
 mod speech;
 mod ui;
@@ -33,14 +34,25 @@ fn main() {
             System::Threading::CreateMutexW,
         },
     };
-    let _mutex = unsafe {
-        let mutex = CreateMutexW(None, false, w!("Local\\Pot.Native.Rust.02"));
-        if mutex.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS {
-            desktop::activate();
-            return;
-        }
-        mutex
+    let worker = std::env::args().any(|s| s == "--ui-worker");
+    let _mutex = if worker {
+        None
+    } else {
+        Some(unsafe {
+            let mutex = CreateMutexW(None, false, w!("Local\\Pot.Native.Rust.02"));
+            if mutex.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS {
+                desktop::activate();
+                return;
+            }
+            mutex
+        })
     };
+    if !worker && !std::env::args().any(|s| matches!(s.as_str(), "--smoke" | "--monitor-test")) {
+        if let Err(e) = resident::run(&root, start) {
+            let _ = fs::write(failure, e.to_string());
+        }
+        return;
+    }
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([636., 650.])
         .with_min_inner_size([530., 520.])
@@ -82,6 +94,10 @@ fn main() {
                     "startup",
                     std::sync::Arc::new(move |_| {
                         once.call_once(|| {
+                            if worker {
+                                let _ = resident::request(&resident::Request::Ready);
+                                return;
+                            }
                             let _ = fs::write(
                                 root.join("startup.txt"),
                                 start.elapsed().as_millis().to_string(),

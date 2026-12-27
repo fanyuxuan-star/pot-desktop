@@ -31,9 +31,9 @@ use windows_sys::{
         },
     },
 };
-pub const TITLE: &str = "Pot Native 0.2.4";
+pub const TITLE: &str = "Pot Native 0.2.5";
 fn window() -> HWND {
-    unsafe { FindWindowW(null(), w!("Pot Native 0.2.4")) }
+    unsafe { FindWindowW(null(), w!("Pot Native 0.2.5")) }
 }
 // Keep native window controls, hit-testing and snapping. Older Windows versions
 // ignore unsupported attributes and retain their system caption colors.
@@ -146,11 +146,11 @@ fn show(p: POINT, follow: bool) {
     }
 }
 pub fn activate() {
-    show(cursor(), true)
-}
-pub fn hide() {
     unsafe {
-        ShowWindow(window(), SW_HIDE);
+        let tray = FindWindowExW(HWND_MESSAGE, null_mut(), w!("PotNativeTray"), null());
+        if tray.is_null() || PostMessageW(tray, ICON, 0, WM_LBUTTONUP as LPARAM) == 0 {
+            show(cursor(), true);
+        }
     }
 }
 pub fn place_initial() {
@@ -489,10 +489,12 @@ fn selected(copy: bool) -> Res<String> {
     }
     first
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Key {
     Input,
     Selection(Res<String>),
     Text(Res<String>),
+    #[serde(skip)]
     Image(Res<snipping::Image>),
     Warning(String),
     Applied(Shortcuts),
@@ -505,34 +507,52 @@ const ICON: u32 = WM_APP + 4;
 const CLICK: u32 = WM_APP + 5;
 const SNIP: u32 = WM_APP + 7;
 const END: u32 = WM_APP + 6;
-pub struct Control {
+pub struct Control(Option<Local>);
+struct Local {
+    join: Option<thread::JoinHandle<()>>,
     thread: u32,
     tx: Sender<Shortcuts>,
     recording: Arc<AtomicBool>,
 }
 impl Control {
+    pub fn remote() -> Self {
+        Self(None)
+    }
     pub fn snip(&self) -> Res<()> {
-        if unsafe { PostThreadMessageW(self.thread, SNIP, 0, 0) } == 0 {
+        let Some(local) = &self.0 else {
+            return crate::resident::request(&crate::resident::Request::Snip);
+        };
+        if unsafe { PostThreadMessageW(local.thread, SNIP, 0, 0) } == 0 {
             return Err("截图线程无响应".into());
         }
         Ok(())
     }
     pub fn recording(&self, on: bool) {
-        self.recording.store(on, Ordering::SeqCst);
+        if let Some(local) = &self.0 {
+            local.recording.store(on, Ordering::SeqCst);
+        } else {
+            let _ = crate::resident::request(&crate::resident::Request::Recording(on));
+        }
     }
     pub fn apply(&self, cfg: Shortcuts) -> Res<()> {
         cfg.parse_all()?;
-        self.tx.send(cfg).map_err(|e| e.to_string())?;
-        if unsafe { PostThreadMessageW(self.thread, REBIND, 0, 0) } == 0 {
+        let Some(local) = &self.0 else {
+            return crate::resident::request(&crate::resident::Request::Apply(cfg));
+        };
+        local.tx.send(cfg).map_err(|e| e.to_string())?;
+        if unsafe { PostThreadMessageW(local.thread, REBIND, 0, 0) } == 0 {
             return Err("快捷键线程无响应".into());
         }
         Ok(())
     }
 }
-impl Drop for Control {
+impl Drop for Local {
     fn drop(&mut self) {
         unsafe {
             PostThreadMessageW(self.thread, END, 0, 0);
+        }
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
         }
     }
 }
@@ -584,20 +604,22 @@ unsafe fn tray() -> NOTIFYICONDATAW {
     }
     data
 }
-pub fn start(ctx: Context, tx: Sender<Key>, mut cfg: Shortcuts) -> Control {
+pub fn start(ctx: Context, tx: Sender<Key>, cfg: Shortcuts) -> Control {
+    listen(cfg, move |k| {
+        let _ = tx.send(k);
+        ctx.request_repaint();
+    })
+}
+pub fn listen(mut cfg: Shortcuts, post: impl Fn(Key) + Send + 'static) -> Control {
     let recording = Arc::new(AtomicBool::new(false));
     let capturing = recording.clone();
     let (cmd, rx) = mpsc::channel();
     let (id, ready) = mpsc::channel();
-    thread::spawn(move || unsafe {
+    let join = thread::spawn(move || unsafe {
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let mut msg = MSG::default();
         PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
         let _ = id.send(GetCurrentThreadId());
-        let post = |k| {
-            let _ = tx.send(k);
-            ctx.request_repaint();
-        };
         let mut active = vec![];
         if let Err(e) = bind(&mut active, &cfg, true) {
             post(Key::Warning(e))
@@ -712,7 +734,9 @@ pub fn start(ctx: Context, tx: Sender<Key>, mut cfg: Shortcuts) -> Control {
                     continue;
                 }
             };
-            show(point, cfg.follow && !matches!(action, Key::Quit));
+            if !matches!(action, Key::Quit) {
+                show(point, cfg.follow);
+            }
             post(action);
         }
         if has_tray {
@@ -720,11 +744,12 @@ pub fn start(ctx: Context, tx: Sender<Key>, mut cfg: Shortcuts) -> Control {
         }
         DestroyWindow(data.hWnd);
     });
-    Control {
+    Control(Some(Local {
+        join: Some(join),
         thread: ready.recv().unwrap(),
         tx: cmd,
         recording,
-    }
+    }))
 }
 #[cfg(test)]
 mod tests {

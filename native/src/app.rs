@@ -47,6 +47,7 @@ pub struct State {
     pub shortcuts: Shortcuts,
     pub theme: usize,
     pub font: usize,
+    pub font_family: String,
     pub size: u32,
     pub tray_close: bool,
     pub compare: Vec<String>,
@@ -73,6 +74,7 @@ impl Default for State {
             shortcuts: Shortcuts::default(),
             theme: 0,
             font: 0,
+            font_family: String::new(),
             size: 18,
             tray_close: false,
             compare: vec![],
@@ -129,6 +131,7 @@ pub struct App {
     pub input: String,
     pub output: String,
     pub status: String,
+    pub notice_until: Option<Instant>,
     pub failure: bool,
     pub speech: Option<crate::speech::Speech>,
     pub mimo_key: String,
@@ -139,6 +142,8 @@ pub struct App {
     pub draft: Option<Plugin>,
     pub confirm: bool,
     pub search: String,
+    pub font_search: String,
+    pub font_list: Option<Vec<(String, String)>>,
     pub recording: Option<crate::recorder::Recorder>,
     pub rebinding: bool,
     pub key_warning: String,
@@ -161,7 +166,14 @@ impl App {
         state.font = state.font.min(2);
         state.theme = state.theme.min(2);
         state.size = state.size.clamp(14, 28);
-        crate::ui::theme(&ctx, state.theme, state.font);
+        if state.font_family.is_empty() {
+            state.font_family = crate::fonts::LEGACY[state.font].to_owned();
+        }
+        if !crate::fonts::apply(&ctx, &state.font_family) {
+            state.font_family = crate::fonts::LEGACY[0].to_owned();
+            state.font = 0;
+        }
+        crate::ui::theme(&ctx, state.theme);
         let probing = std::env::args().any(|s| s == "--monitor-test");
         let mut a = Self {
             logo: None,
@@ -186,7 +198,8 @@ impl App {
             warnings: vec![],
             input: String::new(),
             output: String::new(),
-            status: "就绪".into(),
+            status: String::new(),
+            notice_until: None,
             failure: false,
             speech: None,
             mimo_key: String::new(),
@@ -197,6 +210,8 @@ impl App {
             draft: None,
             confirm: false,
             search: String::new(),
+            font_search: String::new(),
+            font_list: None,
             key_warning: String::new(),
             recording: None,
             rebinding: false,
@@ -210,6 +225,7 @@ impl App {
         a.reload();
         if std::env::args().any(|s| s == "--smoke") {
             a.state = State::default();
+            a.state.font_family = crate::fonts::LEGACY[0].into();
             a.state.remember = false;
             a.state.selected[0] = "离线词典 · 示例".into();
             a.input = "Please review the attached document.".into();
@@ -285,7 +301,9 @@ impl App {
     }
     pub fn note(&mut self, s: impl Into<String>, fail: bool) {
         self.status = s.into();
-        self.failure = fail
+        self.failure = fail;
+        self.notice_until = (!fail && !self.status.is_empty())
+            .then(|| Instant::now() + std::time::Duration::from_secs(2));
     }
     pub fn provider(&self, kind: usize) -> Option<&Plugin> {
         self.list
@@ -347,7 +365,7 @@ impl App {
         self.output.clear();
         self.results.clear();
         self.result_caption.clear();
-        self.note("就绪", false);
+        self.note("", false);
     }
     pub fn launch(&mut self, kind: usize, input: String) {
         self.launch_with_image(kind, input, None)
@@ -572,7 +590,7 @@ impl App {
                     }
                     match r {
                         Ok(text) => {
-                            self.note(format!("{name}  ·  {ms} ms"), false);
+                            self.note(if self.speech.is_some() { READING } else { "" }, false);
                             if kind == 0 {
                                 let target = LANGS[self.state.lang].1.to_string();
                                 self.result_caption = format!("{name}  ·  {target}");

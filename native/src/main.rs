@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod app;
 mod desktop;
+mod fonts;
 mod gdi;
 mod mimo;
 mod plugins;
@@ -41,7 +42,8 @@ fn main() {
         },
     };
     let worker = std::env::args().any(|s| s == "--ui-worker");
-    let _mutex = if worker {
+    // Smoke previews never register a tray or global hotkeys.
+    let _mutex = if worker || std::env::args().any(|arg| arg == "--smoke") {
         None
     } else {
         Some(unsafe {
@@ -64,7 +66,7 @@ fn main() {
         .with_min_inner_size([530., 520.])
         .with_drag_and_drop(true);
     let logo =
-        eframe::icon_data::from_png_bytes(include_bytes!("../../src-tauri/icons/128x128.png"))
+        eframe::icon_data::from_png_bytes(include_bytes!(concat!(env!("OUT_DIR"), "/klang.png")))
             .ok()
             .map(std::sync::Arc::new);
     if let Some(icon) = &logo {
@@ -77,10 +79,10 @@ fn main() {
     };
     let make = move |ctx: &egui::Context| {
         let mut app = app::App::new(ctx.clone(), root.clone());
-        // Share the already decoded original Pot icon with the navigation bar.
+        // Share the already decoded Klang icon with the navigation bar.
         app.logo = logo.map(|icon| {
             ctx.load_texture(
-                "pot-logo",
+                "klang-logo",
                 egui::ColorImage::from_rgba_unmultiplied(
                     [icon.width as usize, icon.height as usize],
                     &icon.rgba,

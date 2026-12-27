@@ -10,7 +10,7 @@ Push-Location $PSScriptRoot
 try {
     cargo build --release --locked --bins
     if ($LASTEXITCODE) { throw 'build failed' }
-    $app = "$repo\.tools\release-026\PotNative"
+    $app = "$repo\.tools\release-027\Klang"
     $cache = "$repo\.tools\paddle"
     $paddle = "$app\plugins\paddle"
     New-Item -ItemType Directory -Force -Path $cache,$paddle | Out-Null
@@ -35,18 +35,19 @@ try {
     $sample = "$app\plugins\glossary"
     $dist = "$repo\dist"
     New-Item -ItemType Directory -Path $sample,$dist -Force | Out-Null
-    Copy-Item target\release\pot-native.exe,README.md,..\LICENSE $app
+    Copy-Item target\release\klang.exe "$app\Klang.exe"
+    Copy-Item README.md,..\LICENSE $app
     Copy-Item target\release\glossary.exe,plugins\glossary\words.json,plugins\glossary\plugin.json $sample
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $zip = "$dist\PotNative-0.2.6-windows-x64.zip"
+    $zip = "$dist\Klang-0.2.7-windows-x64.zip"
     $stream = [IO.File]::Create($zip)
     try {
         $archive = [IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Create)
         try {
-            foreach ($item in @("pot-native.exe","README.md","LICENSE","plugins/glossary/glossary.exe","plugins/glossary/plugin.json","plugins/paddle/paddle.exe","plugins/paddle/rec.yml","plugins/paddle/rec.onnx","plugins/paddle/det.onnx","plugins/paddle/plugin.json","plugins/paddle/MODELS.txt","plugins/paddle/LICENSE-APACHE","plugins/glossary/words.json")) {
-                [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,"$app\$item","PotNative/$item") | Out-Null
+            foreach ($item in @("Klang.exe","README.md","LICENSE","plugins/glossary/glossary.exe","plugins/glossary/plugin.json","plugins/paddle/paddle.exe","plugins/paddle/rec.yml","plugins/paddle/rec.onnx","plugins/paddle/det.onnx","plugins/paddle/plugin.json","plugins/paddle/MODELS.txt","plugins/paddle/LICENSE-APACHE","plugins/glossary/words.json")) {
+                [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,"$app\$item","Klang/$item") | Out-Null
             }
         } finally { $archive.Dispose() }
     } finally { $stream.Dispose() }
-    Get-FileHash "$app\pot-native.exe",$zip
+    Get-FileHash "$app\Klang.exe",$zip
 } finally { Pop-Location }

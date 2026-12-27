@@ -31,9 +31,9 @@ use windows_sys::{
         },
     },
 };
-pub const TITLE: &str = "Pot Native 0.2.6";
+pub const TITLE: &str = "Klang";
 fn window() -> HWND {
-    unsafe { FindWindowW(null(), w!("Pot Native 0.2.6")) }
+    unsafe { FindWindowW(null(), w!("Klang")) }
 }
 // Keep native window controls, hit-testing and snapping. Older Windows versions
 // ignore unsupported attributes and retain their system caption colors.
@@ -244,7 +244,7 @@ pub fn font(index: usize) -> Option<&'static [u8]> {
 }
 
 const RUN: *const u16 = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const ENTRY: *const u16 = w!("PotNative");
+const ENTRY: *const u16 = w!("Klang");
 fn command() -> Res<Vec<u16>> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     Ok(format!("\"{}\" --background\0", exe.display())
@@ -679,8 +679,8 @@ pub fn listen(mut cfg: Shortcuts, post: impl Fn(Key) + Send + 'static) -> Contro
                 CLICK if msg.lParam as u32 == WM_LBUTTONUP => Key::Input,
                 CLICK if msg.lParam as u32 == WM_RBUTTONUP => {
                     let menu = CreatePopupMenu();
-                    AppendMenuW(menu, MF_STRING, 1, w!("打开翻译"));
-                    AppendMenuW(menu, MF_STRING, 2, w!("退出 Pot"));
+                    AppendMenuW(menu, MF_STRING, 1, w!("打开 Klang"));
+                    AppendMenuW(menu, MF_STRING, 2, w!("退出 Klang"));
                     SetForegroundWindow(data.hWnd);
                     let item = TrackPopupMenu(
                         menu,

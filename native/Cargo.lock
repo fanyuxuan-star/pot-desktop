@@ -1132,6 +1132,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
+name = "klang"
+version = "0.2.7"
+dependencies = [
+ "ab_glyph",
+ "arboard",
+ "base64 0.22.1",
+ "eframe",
+ "egui-winit",
+ "image",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "windows",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1778,22 +1795,6 @@ dependencies = [
  "pin-project-lite",
  "rustix 1.1.7",
  "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "pot-native"
-version = "0.2.6"
-dependencies = [
- "arboard",
- "base64 0.22.1",
- "eframe",
- "egui-winit",
- "image",
- "reqwest",
- "serde",
- "serde_json",
- "windows",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

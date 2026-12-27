@@ -44,7 +44,7 @@ impl Speech {
             let exe = std::env::current_exe().map_err(err)?;
             #[cfg(test)]
             let exe = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("target/release/pot-native.exe");
+                .join("target/release/klang.exe");
             let mut c = Command::new(exe);
             c.arg("--speech-worker");
             c

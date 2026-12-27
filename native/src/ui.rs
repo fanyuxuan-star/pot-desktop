@@ -43,16 +43,7 @@ fn colors(dark: bool) -> Palette {
 fn pal(ui: &Ui) -> Palette {
     colors(ui.visuals().dark_mode)
 }
-pub fn theme(ctx: &Context, mode: usize, font: usize) {
-    let mut fonts = FontDefinitions::default();
-    if let Some(data) = crate::desktop::font(font).or_else(|| crate::desktop::font(0)) {
-        fonts
-            .font_data
-            .insert("system".into(), FontData::from_static(data).into());
-        let family = fonts.families.get_mut(&FontFamily::Proportional).unwrap();
-        family.insert(0, "system".into());
-    }
-    ctx.set_fonts(fonts);
+pub fn theme(ctx: &Context, mode: usize) {
     ctx.set_theme(match mode {
         1 => ThemePreference::Dark,
         2 => ThemePreference::System,
@@ -60,6 +51,10 @@ pub fn theme(ctx: &Context, mode: usize, font: usize) {
     });
     ctx.all_styles_mut(|s| {
         let tone = colors(s.visuals.dark_mode);
+        s.interaction.tooltip_delay = 0.48;
+        s.interaction.tooltip_grace_time = 0.;
+        s.animation_time = 0.16;
+        s.spacing.tooltip_width = 285.;
         s.spacing.item_spacing = vec2(8., 7.);
         s.spacing.button_padding = vec2(10., 5.);
         s.spacing.interact_size.y = 30.;
@@ -89,6 +84,84 @@ pub fn theme(ctx: &Context, mode: usize, font: usize) {
         }
     });
 }
+// Time the stay over the control, not absolute mouse stillness. Small
+// pointer movements (including high-DPI devices) must not starve a hint.
+trait Hint {
+    fn hint_ui(self, draw: impl FnOnce(&mut Ui)) -> Self;
+    fn hint(self, text: impl Into<WidgetText>) -> Self
+    where
+        Self: Sized,
+    {
+        self.hint_ui(|ui| {
+            ui.set_max_width(ui.spacing().tooltip_width);
+            ui.label(text);
+        })
+    }
+}
+impl Hint for Response {
+    fn hint_ui(self, draw: impl FnOnce(&mut Ui)) -> Self {
+        if !self.hovered()
+            || self.ctx.memory(|m| m.any_popup_open())
+            || self
+                .ctx
+                .input(|i| i.pointer.any_down() || i.smooth_scroll_delta != Vec2::ZERO)
+        {
+            return self;
+        }
+        let key = Id::new("klang-hint");
+        let pass = self.ctx.cumulative_pass_nr();
+        let now = self.ctx.input(|i| i.time);
+        let since = self.ctx.data_mut(|data| {
+            let t = data
+                .get_temp::<(Id, u64, f64)>(key)
+                .filter(|(id, prev, _)| *id == self.id && pass.saturating_sub(*prev) <= 1)
+                .map_or(now, |(_, _, start)| start);
+            data.insert_temp(key, (self.id, pass, t));
+            t
+        });
+        let delay = f64::from(self.ctx.style().interaction.tooltip_delay) - (now - since);
+        if delay > 0. {
+            self.ctx.request_repaint_after_secs(delay as f32);
+        } else {
+            self.show_tooltip_ui(draw);
+        }
+        self
+    }
+}
+
+#[cfg(test)]
+mod hint_tests {
+    use super::*;
+    #[test]
+    fn dwell_then_leave() {
+        let ctx = Context::default();
+        theme(&ctx, 0);
+        let frame = |t, position| {
+            let mut visible = false;
+            let input = RawInput {
+                time: Some(t),
+                events: vec![eg::Event::PointerMoved(position)],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    ui.add_sized([200., 40.], Button::new("hover"))
+                        .hint_ui(|ui| {
+                            visible = true;
+                            ui.label("detail");
+                        });
+                });
+            });
+            visible
+        };
+        let _ = frame(0., pos2(400., 200.));
+        assert!(!frame(0.1, pos2(20., 20.)));
+        assert!(!frame(0.4, pos2(21., 21.)));
+        assert!(frame(0.65, pos2(22., 21.)));
+        assert!(!frame(0.8, pos2(400., 200.)));
+    }
+}
+
 fn txt(t: impl Into<String>, size: f32, c: Color32) -> RichText {
     RichText::new(t).size(size).color(c)
 }
@@ -107,7 +180,7 @@ fn btn(ui: &mut Ui, t: &str) -> Response {
     )
     .on_hover_cursor(CursorIcon::PointingHand)
 }
-fn primary(ui: &mut Ui, t: &str) -> bool {
+fn primary(ui: &mut Ui, t: &str) -> Response {
     ui.add(
         Button::new(txt(t, 15., Color32::WHITE).strong())
             .fill(Color32::from_rgb(45, 94, 218))
@@ -115,7 +188,6 @@ fn primary(ui: &mut Ui, t: &str) -> bool {
             .corner_radius(9),
     )
     .on_hover_cursor(CursorIcon::PointingHand)
-    .clicked()
 }
 fn right(ui: &mut Ui, f: impl FnOnce(&mut Ui)) {
     ui.with_layout(Layout::right_to_left(Align::Center), f);
@@ -133,8 +205,8 @@ impl App {
             if let Some(logo) = &self.logo {
                 ui.image((logo.id(), vec2(32., 32.)));
             }
-            ui.label(txt("Pot", 23., pal(ui).ink).strong());
-            ui.add_space(14.);
+            ui.label(txt("Klang", 23., pal(ui).ink).strong());
+            ui.add_space(6.);
             for (i, t) in ["翻译", "历史", "服务", "设置"].iter().enumerate() {
                 let active = self.current == i;
                 let b = Button::new(txt(
@@ -178,6 +250,10 @@ impl App {
     }
     fn choose(&mut self, ui: &mut Ui, k: usize) {
         let old = self.state.selected[k].clone();
+        let tip = self
+            .provider(k)
+            .map(|p| format!("{} · {}", p.name, p.route()))
+            .unwrap_or_else(|| "请选择服务".into());
         ComboBox::from_id_salt(("provider", k))
             .selected_text(&old)
             .width(184.)
@@ -186,7 +262,9 @@ impl App {
                 for p in self.list.iter().filter(|p| p.kind == KINDS[k]) {
                     ui.selectable_value(&mut self.state.selected[k], p.name.clone(), &p.name);
                 }
-            });
+            })
+            .response
+            .hint(tip);
         if self.state.selected[k] != old {
             self.stop_speech();
             if k == 0 {
@@ -224,8 +302,13 @@ impl App {
         card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                title(ui, "原文");
-                small(ui, format!("{} 字", self.input.chars().count()));
+                ui.label(txt("原文", 16., pal(ui).ink).strong())
+                    .hint(format!(
+                        "{} 字 · {} 输入翻译 · {} 划词翻译",
+                        self.input.chars().count(),
+                        self.state.shortcuts.keys[1],
+                        self.state.shortcuts.keys[0]
+                    ));
                 right(ui, |ui| {
                     if btn(ui, "清空").clicked() {
                         self.input.clear();
@@ -240,12 +323,16 @@ impl App {
                             "朗读"
                         },
                     )
+                    .hint("朗读原文，再点一次或按 Esc 停止")
                     .clicked()
                     {
                         self.read(0, &self.input.clone())
                     }
                     if btn(ui, "截图识别")
-                        .on_hover_text("拖动框选，松开自动识别 · Esc 或右键取消")
+                        .hint(format!(
+                            "{} 拖动框选，松开自动识别；Esc 或右键取消",
+                            self.state.shortcuts.keys[3]
+                        ))
                         .clicked()
                     {
                         if let Some(control) = &self.control {
@@ -255,7 +342,7 @@ impl App {
                         }
                     }
                     if btn(ui, "粘贴")
-                        .on_hover_text("粘贴文字，或识别剪贴板中的图片")
+                        .hint("粘贴文字，或识别剪贴板中的图片")
                         .clicked()
                     {
                         match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
@@ -288,7 +375,11 @@ impl App {
                 });
         });
         ui.horizontal(|ui| {
-            let route = self.provider(0).map(|p| p.route()).unwrap_or("未找到服务");
+            let route = self
+                .provider(0)
+                .map(|p| p.route())
+                .unwrap_or("未找到服务")
+                .to_owned();
             let other: Vec<_> = self
                 .list
                 .iter()
@@ -301,11 +392,7 @@ impl App {
                 .map(|p| p.name.clone())
                 .collect();
             if other.is_empty() {
-                ui.label(txt(route, 13., pal(ui).muted));
-                if btn(ui, "+ 对比")
-                    .on_hover_text("在服务页选择其他引擎")
-                    .clicked()
-                {
+                if btn(ui, "+ 对比").hint("在服务页选择其他引擎").clicked() {
                     self.current = 2
                 }
             } else {
@@ -314,7 +401,7 @@ impl App {
                         &mut self.comparing,
                         format!("对比 · {} 个引擎", other.len() + 1),
                     )
-                    .on_hover_text(other.join(" / "))
+                    .hint(other.join(" / "))
                     .changed()
                 {
                     self.invalidate()
@@ -328,17 +415,17 @@ impl App {
                     }
                     ui.spinner();
                 } else {
-                    if primary(ui, "翻 译") {
+                    let shortcut = if self.state.enter {
+                        "Enter"
+                    } else {
+                        "Ctrl + Enter"
+                    };
+                    if primary(ui, "翻 译")
+                        .hint(format!("{shortcut} 翻译 · {route}"))
+                        .clicked()
+                    {
                         self.translate()
                     }
-                    small(
-                        ui,
-                        if self.state.enter {
-                            "Enter"
-                        } else {
-                            "Ctrl + Enter"
-                        },
-                    );
                 }
             });
         });
@@ -381,10 +468,12 @@ impl App {
                                 )
                                 .truncate(),
                             )
-                            .on_hover_text(&row.name);
-                            if let Some(ms) = row.elapsed {
-                                small(ui, format!("{ms} ms"))
+                            .hint(if let Some(ms) = row.elapsed {
+                                format!("{} · {ms} ms", row.name)
                             } else {
+                                row.name.clone()
+                            });
+                            if row.elapsed.is_none() {
                                 ui.spinner();
                             }
                         } else {
@@ -467,7 +556,7 @@ impl App {
         let mut restore = None;
         if self.state.history.is_empty() {
             ui.add_space(40.);
-            ui.vertical_centered(|ui| small(ui, "还没有记录。翻译成功后会保留最近 100 条。"));
+            ui.vertical_centered(|ui| small(ui, "暂无翻译记录"));
         }
         for (i, r) in self.state.history.iter().enumerate() {
             if !query.is_empty()
@@ -574,55 +663,92 @@ impl App {
             Ok(None) => ctx.request_repaint_after(std::time::Duration::from_millis(32)),
         }
     }
+    fn font_picker(&mut self, ui: &mut Ui) {
+        let mut selected = None;
+        let response = ComboBox::from_id_salt("typeface")
+            .width(185.)
+            .height(272.)
+            .selected_text(&self.state.font_family)
+            .truncate()
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .show_ui(ui, |ui| {
+                let names = self.font_list.get_or_insert_with(crate::fonts::list);
+                ui.set_width(226.);
+                ui.add(
+                    TextEdit::singleline(&mut self.font_search)
+                        .hint_text("搜索系统字体")
+                        .desired_width(220.),
+                );
+                let query = self.font_search.trim().to_lowercase();
+                let mut found = false;
+                for (name, _) in names.iter().filter(|(_, key)| key.contains(&query)) {
+                    found = true;
+                    if ui
+                        .selectable_label(self.state.font_family == *name, name)
+                        .clicked()
+                    {
+                        selected = Some(name.clone());
+                        ui.memory_mut(|m| m.close_popup());
+                    }
+                }
+                if !found {
+                    ui.label("没有匹配的字体");
+                }
+            });
+        if response.inner.is_none() {
+            self.font_search.clear();
+        }
+        response
+            .response
+            .hint("可搜索中文或英文名称。所选字体缺少中文字形时，自动使用中文字体补齐。");
+        if let Some(name) = selected {
+            if crate::fonts::apply(&self.ctx, &name) {
+                self.state.font = crate::fonts::LEGACY
+                    .iter()
+                    .position(|&s| s == name)
+                    .unwrap_or(0);
+                self.state.font_family = name;
+                self.note("字体已更新", false);
+                self.save();
+            } else {
+                crate::fonts::apply(&self.ctx, &self.state.font_family);
+                self.note("该字体不支持正文显示，请换一种字体", true);
+            }
+        }
+    }
     fn settings(&mut self, ui: &mut Ui) {
         card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             title(ui, "界面与阅读");
-            let before = (
-                self.state.theme,
-                self.state.font,
-                self.state.size,
-                self.state.compact,
-            );
+            let before = (self.state.theme, self.state.size, self.state.compact);
             ui.horizontal(|ui| {
                 ui.label("外观");
                 for (i, s) in ["浅色", "深色", "跟随系统"].iter().enumerate() {
                     ui.selectable_value(&mut self.state.theme, i, *s);
                 }
                 right(ui, |ui| {
-                    ui.checkbox(&mut self.state.compact, "紧凑布局");
+                    ui.checkbox(&mut self.state.compact, "紧凑布局")
+                        .hint("缩小间距，给译文留出更多空间");
                 });
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("字体");
-                let names = ["微软雅黑", "宋体", "黑体"];
-                ComboBox::from_id_salt("typeface")
-                    .selected_text(names[self.state.font])
-                    .width(116.)
-                    .show_ui(ui, |ui| {
-                        for (i, name) in names.iter().enumerate() {
-                            ui.selectable_value(&mut self.state.font, i, *name);
-                        }
-                    });
+                self.font_picker(ui);
                 ui.add_space(4.);
                 ui.label("正文字号");
-                ui.add(Slider::new(&mut self.state.size, 14..=28));
+                ui.add(Slider::new(&mut self.state.size, 14..=28))
+                    .hint_ui(|ui| {
+                        ui.label(txt(
+                            "早安  Good morning",
+                            self.state.size as f32,
+                            pal(ui).ink,
+                        ));
+                    });
             });
-            ui.label(txt(
-                "早上好，今天的计划   Good morning.",
-                self.state.size as f32,
-                pal(ui).ink,
-            ));
-            if before
-                != (
-                    self.state.theme,
-                    self.state.font,
-                    self.state.size,
-                    self.state.compact,
-                )
-            {
-                if before.0 != self.state.theme || before.1 != self.state.font {
-                    theme(&self.ctx, self.state.theme, self.state.font);
+
+            if before != (self.state.theme, self.state.size, self.state.compact) {
+                if before.0 != self.state.theme {
+                    theme(&self.ctx, self.state.theme);
                 }
                 self.save();
             }
@@ -630,6 +756,7 @@ impl App {
         card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             title(ui, "自动翻译");
+            let auto_hint = "自动发送给主翻译服务；输入翻译仍需手动确认。";
             let before = (
                 self.state.auto_selection,
                 self.state.auto_ocr,
@@ -638,25 +765,32 @@ impl App {
                 self.state.speak_ocr,
             );
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut self.state.auto_selection, "划词后");
-                ui.checkbox(&mut self.state.auto_ocr, "截图识别后");
-                ui.checkbox(&mut self.state.auto, "剪贴板快捷键");
+                ui.checkbox(&mut self.state.auto_selection, "划词后")
+                    .hint(auto_hint);
+                ui.checkbox(&mut self.state.auto_ocr, "截图识别后")
+                    .hint(auto_hint);
+                ui.checkbox(&mut self.state.auto, "剪贴板快捷键")
+                    .hint(auto_hint);
             });
-            small(ui, "仅使用主翻译服务，手动输入仍需确认。");
+
             ui.add_space(2.);
             ui.separator();
             title(ui, "英文原文自动朗读");
+            let speech = self.provider(2).map(|p| (p.name.clone(), p.driver.clone()));
+            let hint = speech
+                .as_ref()
+                .map(|(name, _)| format!("{name} · 朗读英文原文，按 Esc 停止"))
+                .unwrap_or_else(|| "请在服务页选择语音引擎".into());
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut self.state.speak_selection, "划词后");
-                ui.checkbox(&mut self.state.speak_ocr, "截图识别后");
+                ui.checkbox(&mut self.state.speak_selection, "划词后")
+                    .hint(&hint);
+                ui.checkbox(&mut self.state.speak_ocr, "截图识别后")
+                    .hint(&hint);
             });
-            if let Some(p) = self.provider(2) {
-                let mode = match p.driver.as_str() {
-                    "mimo" => "原文会发送至小米",
-                    "windows" => "本机播放",
-                    _ => "原文会交给此插件",
-                };
-                small(ui, format!("{}  ·  {mode}  ·  Esc 停止", p.name));
+            if let Some((name, driver)) = speech {
+                if driver != "windows" {
+                    small(ui, format!("原文将交给 {name} 朗读"));
+                }
             }
             if before
                 != (
@@ -681,7 +815,7 @@ impl App {
                             self.apply_keys();
                         }
                         if btn(ui, "Alt+1 / 2 / 3")
-                            .on_hover_text("Alt+1 文字识别，Alt+2 输入翻译，Alt+3 划词翻译")
+                            .hint("Alt+1 文字识别，Alt+2 输入翻译，Alt+3 划词翻译")
                             .clicked()
                         {
                             self.shortcuts.alt_numbers();
@@ -690,14 +824,7 @@ impl App {
                     });
                 });
             });
-            small(
-                ui,
-                if self.recording.is_some() {
-                    "正在录制 · 松开全部按键后自动保存，按 Esc 取消。"
-                } else {
-                    "点击快捷键，再按下组合键，松开即保存。支持主键盘数字、字母和 F 键。"
-                },
-            );
+            if self.recording.is_some(){small(ui,"松开按键保存 · Esc 取消");}
             ui.add_enabled_ui(!self.rebinding, |ui| {
                 for pair in [[3, 1], [0, 2]] {
                     ui.columns(2, |cols| {
@@ -722,7 +849,7 @@ impl App {
                                     .corner_radius(8);
                                 let response = ui
                                     .add_sized([ui.available_width(), 32.], button)
-                                    .on_hover_cursor(CursorIcon::PointingHand);
+                                    .on_hover_cursor(CursorIcon::PointingHand).hint("点击后按组合键，松开保存，Esc 取消。支持数字、字母、F 键。");
                                 if response.clicked() {
                                     response.surrender_focus();
                                     self.key_warning.clear();
@@ -740,8 +867,7 @@ impl App {
                 if ui
                     .checkbox(
                         &mut self.shortcuts.follow,
-                        "唤起时跟随鼠标，在当前屏幕工作区内打开",
-                    )
+                        "跟随鼠标唤窗").hint("在鼠标所在屏幕打开，自动避开屏幕边缘")
                     .changed()
                 {
                     self.apply_keys()
@@ -749,15 +875,15 @@ impl App {
                 if ui
                     .checkbox(
                         &mut self.shortcuts.copy,
-                        "取不到选区时模拟 Ctrl+C（会替换剪贴板）",
-                    )
+                        "取词失败时复制（覆盖剪贴板）",
+                    ).hint("仅在系统无法读取选区时模拟 Ctrl+C，松开快捷键后执行。")
                     .changed()
                 {
                     self.apply_keys()
                 }
             });
             if ui
-                .checkbox(&mut self.state.enter, "按 Enter 翻译，Shift + Enter 换行")
+                .checkbox(&mut self.state.enter, "Enter 翻译").hint("开启后 Shift + Enter 换行，关闭后 Ctrl + Enter 翻译")
                 .changed()
             {
                 self.save()
@@ -770,7 +896,8 @@ impl App {
             ui.set_width(ui.available_width());
             title(ui, "后台运行");
             if ui
-                .checkbox(&mut self.autostart, "登录 Windows 时启动到托盘")
+                .checkbox(&mut self.autostart, "开机自启")
+                .hint("登录 Windows 时直接启动到托盘")
                 .changed()
             {
                 if let Err(e) = crate::desktop::set_autostart(self.autostart) {
@@ -779,12 +906,13 @@ impl App {
                 }
             }
             if ui
-                .checkbox(&mut self.state.tray_close, "点击关闭按钮时隐藏到托盘")
+                .checkbox(&mut self.state.tray_close, "关闭到托盘")
+                .hint("点 × 或按 Esc 隐藏；托盘左键打开，右键退出。")
                 .changed()
             {
                 self.save()
             }
-            small(ui, "Esc 隐藏窗口，托盘左键打开、右键退出。");
+
             if !self.tray && self.preview.is_none() {
                 small(ui, "托盘暂不可用，将最小化到任务栏。")
             }
@@ -794,11 +922,8 @@ impl App {
         let mut changed = false;
         card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            title(ui, "对比翻译");
-            small(
-                ui,
-                "勾选最多两项，和主引擎并行翻译。仅手动开启「对比」后才同时发送原文。",
-            );
+            ui.label(txt("对比翻译", 16., pal(ui).ink).strong())
+                .hint("最多选择两个额外服务。仅手动开启对比时，原文才会同时发送。");
             for p in self
                 .list
                 .iter()
@@ -812,10 +937,8 @@ impl App {
                     .filter(|s| **s != self.state.selected[0])
                     .count();
                 if ui
-                    .add_enabled(
-                        checked || n < 2,
-                        Checkbox::new(&mut checked, format!("{}   ·   {}", p.name, p.route())),
-                    )
+                    .add_enabled(checked || n < 2, Checkbox::new(&mut checked, &p.name))
+                    .hint(format!("{} · 最多添加两个对比服务", p.route()))
                     .changed()
                 {
                     self.state.compare.retain(|v| v != &p.name);
@@ -840,10 +963,12 @@ impl App {
             ui.add(
                 TextEdit::singleline(&mut self.mimo_key)
                     .password(true)
-                    .hint_text("保存到 Windows 凭据管理器")
                     .desired_width(215.),
             );
-            if btn(ui, "保存密钥").clicked() {
+            if btn(ui, "保存密钥")
+                .hint("保存到 Windows 凭据管理器")
+                .clicked()
+            {
                 match crate::mimo::save_key(&self.mimo_key) {
                     Ok(()) => {
                         self.mimo_key.clear();
@@ -861,7 +986,8 @@ impl App {
             }
         });
         if m.model == 0 {
-            ui.add(TextEdit::singleline(&mut m.voice).hint_text("音色名称 · mimo_default"));
+            ui.add(TextEdit::singleline(&mut m.voice).hint_text("音色名称"))
+                .hint("默认使用 mimo_default");
         } else if m.model == 2 {
             small(ui, "朗读时会上传声音样本，请使用已获授权的音频。");
             ui.add(
@@ -872,7 +998,7 @@ impl App {
         }
         ui.add(
             TextEdit::singleline(&mut m.style)
-                .hint_text("风格指令（可选），如：语速稍慢，发音清晰")
+                .hint_text("风格指令（可选）")
                 .desired_width(f32::INFINITY),
         );
         if before != *m {
@@ -889,7 +1015,10 @@ impl App {
             ui.horizontal(|ui| {
                 title(ui, "默认服务");
                 right(ui, |ui| {
-                    if primary(ui, "+ 添加模型") {
+                    if primary(ui, "+ 添加模型")
+                        .hint("连接内网或外网的 OpenAI 兼容服务")
+                        .clicked()
+                    {
                         self.draft = Some(Plugin::profile())
                     }
                 });
@@ -902,7 +1031,6 @@ impl App {
                     ui.add_sized([114., 30.], Label::new(*label));
                     self.choose(ui, k);
                     if let Some(p) = self.provider(k) {
-                        small(ui, p.route());
                         if p.driver == "openai" && btn(ui, "编辑").clicked() {
                             self.draft = Some(p.clone())
                         }
@@ -915,7 +1043,8 @@ impl App {
                 ui.separator();
             }
             if ui
-                .checkbox(&mut self.state.remember, "在本机保存最近 100 条翻译记录")
+                .checkbox(&mut self.state.remember, "在本机保存翻译历史")
+                .hint("保留最近 100 条。关闭后已有记录不会被删除。")
                 .changed()
             {
                 self.save()
@@ -926,15 +1055,14 @@ impl App {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui|{
                 title(ui,"插件");
-                small(ui,format!("共 {} 项",self.list.len()));
+
                 right(ui,|ui|{
                     if btn(ui,"重新扫描").clicked(){self.reload();self.note("已刷新服务列表",false)}
-                    if btn(ui,"打开插件目录").clicked(){
+                    if btn(ui,"打开插件目录").hint(format!("已发现 {} 项服务。每个插件一个文件夹，包含 plugin.json。仅安装信任的插件。",self.list.len())).clicked(){
                         if let Err(e)=Command::new("explorer.exe").arg(self.root.join("plugins")).spawn(){self.note(e.to_string(),true)}
                     }
                 });
             });
-            small(ui,"每个插件一个文件夹，包含 plugin.json。独立进程以当前用户身份运行，请仅安装信任的插件。");
             for msg in &self.warnings{ui.label(txt(msg,13.,pal(ui).red));}
         });
     }
@@ -944,7 +1072,7 @@ impl App {
         card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             title(ui, "OpenAI 兼容服务");
-            small(ui, "支持内网与外网模型。保存后会切换到新服务。");
+
             for (label, value, hint) in [
                 ("服务名称", &mut p.name, "例如：内网翻译"),
                 ("接口地址", &mut p.url, "填到 /v1 或 /chat/completions"),
@@ -955,26 +1083,26 @@ impl App {
                     "例如 POT_API_KEY，勿填写密钥本身",
                 ),
             ] {
-                ui.label(label);
-                ui.add(
-                    TextEdit::singleline(value)
-                        .hint_text(hint)
-                        .desired_width(f32::INFINITY),
-                );
+                ui.label(label).hint(hint);
+                ui.add(TextEdit::singleline(value).desired_width(f32::INFINITY))
+                    .hint(hint);
             }
             ui.label("自定义提示词（可选）");
             ui.add(
                 TextEdit::multiline(&mut p.prompt)
-                    .hint_text("留空使用默认翻译提示词，{{target}} 表示目标语言")
                     .desired_rows(2)
                     .desired_width(f32::INFINITY),
-            );
+            )
+            .hint("留空使用默认提示词，{{target}} 表示目标语言");
             ui.horizontal(|ui| {
                 ui.checkbox(&mut p.direct, "强制直连（不走代理）");
                 ui.checkbox(&mut p.stream, "流式输出");
             });
             ui.horizontal(|ui| {
-                if primary(ui, "保存并使用") {
+                if primary(ui, "保存并使用")
+                    .hint("保存后切换到此服务")
+                    .clicked()
+                {
                     match self.save_plugin(p.clone()) {
                         Ok(()) => {
                             self.invalidate();
@@ -1106,7 +1234,7 @@ impl App {
                         self.current = 3;
                         self.preview = Some(6);
                         self.state.theme = 1;
-                        theme(ctx, 1, 0)
+                        theme(ctx, 1)
                     } else {
                         ctx.send_viewport_cmd(ViewportCommand::Close)
                     }
@@ -1121,7 +1249,10 @@ impl App {
         {
             self.translate()
         }
-        if !was_recording && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, eg::Key::Escape)) {
+        if !was_recording
+            && !ctx.memory(|m| m.any_popup_open())
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, eg::Key::Escape))
+        {
             if self.speech.is_some() {
                 self.stop_speech();
             } else if self.draft.is_some() {
@@ -1171,48 +1302,52 @@ impl App {
                     .inner_margin(Margin::symmetric(20, 0)),
             )
             .show(ctx, |ui| self.header(ui));
-        TopBottomPanel::bottom("status")
-            .frame(
-                Frame::new()
-                    .fill(tone.bg)
-                    .inner_margin(Margin::symmetric(22, 10)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let color = if self.failure {
-                        pal(ui).red
-                    } else if self.working.is_some() {
-                        pal(ui).accent
-                    } else {
-                        pal(ui).green
-                    };
-                    let (r, _) = ui.allocate_exact_size(vec2(8., 8.), Sense::hover());
-                    ui.painter().circle_filled(r.center(), 4., color);
-                    ui.add(
-                        Label::new(txt(
-                            &self.status,
-                            13.,
-                            if self.failure {
-                                pal(ui).red
-                            } else {
-                                pal(ui).muted
-                            },
-                        ))
-                        .wrap(),
-                    );
-                    if self.speech.is_some() {
-                        right(ui, |ui| {
-                            if btn(ui, "停止朗读  Esc").clicked() {
-                                self.stop_speech();
-                            }
-                        });
-                    } else if ui.available_width() > 160. {
-                        right(ui, |ui| {
-                            small(ui, format!("{}   划词", self.state.shortcuts.keys[0]))
-                        })
-                    }
+        let notice = self
+            .notice_until
+            .and_then(|t| t.checked_duration_since(std::time::Instant::now()));
+        if let Some(delay) = notice {
+            ctx.request_repaint_after(delay);
+        }
+        if self.failure || self.speech.is_some() || self.working.is_some() || notice.is_some() {
+            TopBottomPanel::bottom("status")
+                .frame(
+                    Frame::new()
+                        .fill(tone.bg)
+                        .inner_margin(Margin::symmetric(22, 10)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        let color = if self.failure {
+                            pal(ui).red
+                        } else if self.working.is_some() {
+                            pal(ui).accent
+                        } else {
+                            pal(ui).green
+                        };
+                        let (r, _) = ui.allocate_exact_size(vec2(8., 8.), Sense::hover());
+                        ui.painter().circle_filled(r.center(), 4., color);
+                        ui.add(
+                            Label::new(txt(
+                                &self.status,
+                                13.,
+                                if self.failure {
+                                    pal(ui).red
+                                } else {
+                                    pal(ui).muted
+                                },
+                            ))
+                            .wrap(),
+                        );
+                        if self.speech.is_some() {
+                            right(ui, |ui| {
+                                if btn(ui, "停止朗读  Esc").clicked() {
+                                    self.stop_speech();
+                                }
+                            });
+                        }
+                    });
                 });
-            });
+        }
         CentralPanel::default()
             .frame(
                 Frame::new()

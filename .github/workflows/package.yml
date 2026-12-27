@@ -2,7 +2,8 @@ name: Package
 on:
     push:
         branches: [master]
-        tags-ignore: [updater]
+        # Klang ships the native Windows app, not the Tauri packages below.
+        tags-ignore: [updater, 'klang-*']
 permissions: write-all
 
 jobs:
